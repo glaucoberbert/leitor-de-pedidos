@@ -101,7 +101,8 @@ var conta = (function () {
       // Pergunta ao servidor quem é o dono do token (para mostrar o nome na faixa).
       return chamar('GET', '/eu', undefined, token).then(function (eu) {
         var d = eu.status === 200 && eu.dados ? eu.dados : {};
-        guardar({ token: token, expira_ms: ms, email: d.email || email, nome: d.nome || '' }, lembrar);
+        // NOVO: guarda também o TIPO da conta ("empresa" ou "motoboy"), que decide qual tela abre.
+        guardar({ token: token, expira_ms: ms, email: d.email || email, nome: d.nome || '', tipo: d.tipo || '' }, lembrar);
         return r;
       });
     });
@@ -116,7 +117,9 @@ var conta = (function () {
     sair: apagar,
     logado: function () { return !!sessao; },
     token: function () { return sessao ? sessao.token : null; },
-    usuario: function () { return sessao ? { email: sessao.email, nome: sessao.nome } : null; }
+    usuario: function () { return sessao ? { email: sessao.email, nome: sessao.nome, tipo: this.tipo() } : null; },
+    // NOVO: "empresa" ou "motoboy". Logins antigos (sem tipo guardado) valem como "motoboy".
+    tipo: function () { return sessao && sessao.tipo === 'empresa' ? 'empresa' : 'motoboy'; }
   };
 
 })();
@@ -130,6 +133,7 @@ var conta = (function () {
   var main = document.querySelector('main');         // o app inteiro (fica escondido até entrar)
   var barraSair = document.getElementById('areaSair');  // botão "Sair da conta" no pé da gaveta
   var barra = document.getElementById('areaConta');  // faixa pequena dentro do app: nome + "Sair da conta"
+  var painelEmpresa = document.getElementById('empresaApp');  // NOVO: tela da conta de empresa (criada pelo js/empresa.js)
   if (!main) return;                                  // página sem app: não faz nada
 
   // A "porta": tela cheia de login. É criada aqui, por isso o index.html não precisa mudar.
@@ -154,6 +158,7 @@ var conta = (function () {
   var liberaEm = 0;             // quando o botão "Reenviar código" volta a funcionar
   var timerReenvio = null;
   var timerEspera = null;
+  var tipoCadastro = 'motoboy';  // NOVO: o que a pessoa escolheu ao criar a conta ('motoboy' ou 'empresa')
 
   // NOVO: a gaveta onde o app.js (via storage.js) guarda o estado do app neste celular.
   // Tem que ser o mesmo nome que está no storage.js.
@@ -227,8 +232,14 @@ var conta = (function () {
         '<button class="link" type="button" data-c="sair">Sair da conta</button></form>';
     }
     if (tela === 'criar') {
+      var ehEmp = tipoCadastro === 'empresa';
       return '<form class="conta-box" data-form="criar" novalidate><b class="conta-t">Criar conta</b>' +
-        campoHTML('conta-nome', 'Nome', 'text', 'name="name" autocomplete="name" maxlength="100"') +
+        // NOVO: escolher se a conta é de motoboy ou de empresa (restaurante, lanchonete...).
+        '<div class="f"><span class="lab">Eu sou</span><div class="seg conta-tipo">' +
+          '<button class="b2" type="button" data-c="tipo" data-v="motoboy" aria-pressed="' + !ehEmp + '">Motoboy</button>' +
+          '<button class="b2" type="button" data-c="tipo" data-v="empresa" aria-pressed="' + ehEmp + '">Empresa</button>' +
+        '</div></div>' +
+        campoHTML('conta-nome', ehEmp ? 'Nome da empresa' : 'Nome', 'text', 'name="name" autocomplete="name" maxlength="100"') +
         campoHTML('conta-email', 'E-mail', 'email', 'name="email" autocomplete="email" autocapitalize="none" spellcheck="false"') +
         campoHTML('conta-senha', 'Senha (mínimo 8 caracteres)', 'password', 'name="new-password" autocomplete="new-password"') +
         LEMBRAR + rodapeHTML('Criar conta') +
@@ -281,19 +292,25 @@ var conta = (function () {
     clearInterval(timerReenvio);
     var logado = conta.logado();
 
-    // NOVO: logado, mas neste celular nunca se usou o app? Mostra a tela da primeira empresa
-    // (na mesma "porta") em vez do app.
-    var precisaEmpresa = logado && semDados();
+    // NOVO: conta de EMPRESA (quem manda os pedidos)? Ela não usa o app do motoboy: abre a tela própria dela.
+    var ehEmpresa = logado && conta.tipo() === 'empresa';
+
+    // Logado como motoboy, mas neste celular nunca se usou o app? Mostra a tela da primeira empresa
+    // (na mesma "porta") em vez do app. (Conta de empresa não passa por aqui.)
+    var precisaEmpresa = logado && !ehEmpresa && semDados();
     if (precisaEmpresa) tela = 'empresa';
     else if (tela === 'empresa') tela = 'entrar';   // saiu da conta (ou já tem dados): volta pro login
 
-    var mostraApp = logado && !precisaEmpresa;
+    var mostraApp = logado && !ehEmpresa && !precisaEmpresa;
     main.hidden = !mostraApp;                                // o app só aparece depois de entrar (e cadastrar a empresa)
-    porta.hidden = mostraApp;                                // a porta some quando o app aparece
+    porta.hidden = mostraApp || ehEmpresa;                   // a porta some quando o app (ou a tela da empresa) aparece
     if (barra) barra.innerHTML = mostraApp ? barraHTML() : '';
     if (barraSair) barraSair.innerHTML = mostraApp ? sairHTML() : '';
 
-    if (mostraApp) { porta.innerHTML = ''; return; }
+    // NOVO: abre ou fecha a tela da conta de empresa.
+    if (window.empresaUI) { if (ehEmpresa) empresaUI.mostrar(); else empresaUI.esconder(); }
+
+    if (mostraApp || ehEmpresa) { porta.innerHTML = ''; return; }
 
     porta.innerHTML = '<div class="porta-box">' +
       '<div class="porta-marca"><img class="porta-logo" src="icons/icon.svg" alt="" width="84" height="84"><h1>MotoGiro</h1><p class="lead">Leitor de pedidos para motoboys.</p></div>' +
@@ -388,7 +405,7 @@ var conta = (function () {
     if (!/^\S+@\S+\.\S+$/.test(email)) { msg('Confira o e-mail.'); return; }
     if (senha.length < 8) { msg('A senha precisa ter pelo menos 8 caracteres.'); return; }
     msg(''); ocupar(true);
-    conta.chamar('POST', '/auth/cadastro', { nome: nome, email: email, senha: senha }).then(function (r) {
+    conta.chamar('POST', '/auth/cadastro', { nome: nome, email: email, senha: senha, tipo: tipoCadastro }).then(function (r) {
       ocupar(false);
       if (r.status === 201) {
         pend = { email: email, senha: senha, lembrar: lembrar };
@@ -501,7 +518,17 @@ var conta = (function () {
     var b = e.target.closest('[data-c]');
     if (!b) return;
     var a = b.getAttribute('data-c');
-    if (a === 'ir-entrar') { pend = null; emailReset = ''; tela = 'entrar'; desenhar(true); }
+    if (a === 'tipo') {
+      // NOVO: troca "Motoboy" / "Empresa" na tela de criar conta. Mexe só nos botões e no rótulo do nome
+      // (sem redesenhar a tela, para não apagar o que a pessoa já digitou).
+      tipoCadastro = b.getAttribute('data-v') === 'empresa' ? 'empresa' : 'motoboy';
+      porta.querySelectorAll('[data-c="tipo"]').forEach(function (x) {
+        x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === tipoCadastro));
+      });
+      var rot = porta.querySelector('label[for="conta-nome"]');
+      if (rot) rot.textContent = tipoCadastro === 'empresa' ? 'Nome da empresa' : 'Nome';
+    }
+    else if (a === 'ir-entrar') { pend = null; emailReset = ''; tela = 'entrar'; desenhar(true); }
     else if (a === 'ir-criar') { tela = 'criar'; desenhar(true); }
     else if (a === 'ir-esqueci') { tela = 'esqueci'; desenhar(true); }
     else if (a === 'sair') {
@@ -531,6 +558,7 @@ var conta = (function () {
   porta.addEventListener('click', clique);
   if (barra) barra.addEventListener('click', clique);
   if (barraSair) barraSair.addEventListener('click', clique);
+  if (painelEmpresa) painelEmpresa.addEventListener('click', clique);   // NOVO: o botão "Sair" da tela da empresa
 
   desenhar(false);   // primeiro desenho, ao abrir o app
 

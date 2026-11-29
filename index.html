@@ -31,6 +31,8 @@
   <link rel="stylesheet" href="css/tema.css?v=8">
   <!-- NOVO: visual da tela Corridas (topo, cartão do dia, cards). Vem depois do tema.css -->
   <link rel="stylesheet" href="css/corridas.css?v=8">
+  <!-- NOVO: visual da tela da conta de empresa (js/empresa.js) -->
+  <link rel="stylesheet" href="css/empresa.css?v=9">
 
   <!-- NOVO: liga o tema escolhido ANTES da tela aparecer (por isso fica aqui no <head>) -->
   <script src="js/tema.js?v=8"></script>
@@ -285,6 +287,7 @@
       parser.js  cria parseOrders()
       storage.js cria "store" (onde os dados ficam guardados)
       icones.js  cria "icones" (desenhos SVG)   <- NOVO
+      empresa.js cria "empresaUI" (tela da conta de empresa)  <- NOVO (tem que vir ANTES do auth.js)
       auth.js    cria "conta" (login) e a porta de entrada
       menu.js    cria "menu" (menu lateral)
       app.js     usa os de cima
@@ -292,7 +295,8 @@
   <script src="js/parser.js?v=8"></script>
   <script src="js/storage.js?v=8"></script>
   <script src="js/icones.js?v=8"></script>
-  <script src="js/auth.js?v=8"></script>
+  <script src="js/empresa.js?v=9"></script>
+  <script src="js/auth.js?v=9"></script>
   <script src="js/menu.js?v=8"></script>
   <script src="js/app.js?v=8"></script>
 </body>

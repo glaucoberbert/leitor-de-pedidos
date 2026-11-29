@@ -1,0 +1,598 @@
+/* ============================================================
+   empresa.js  —  A interface da conta de EMPRESA (ex.: Paradise Food)
+   ------------------------------------------------------------
+   Quem entra com uma conta do tipo "empresa" NÃO vê o app do motoboy.
+   Vê esta tela, onde a empresa:
+     1. escolhe para qual motoboy vai mandar ("Meus motoboys");
+     2. cola as mensagens do WhatsApp (o MESMO leitor do app, o parser.js);
+     3. confere cada pedido e marca refri, observação, talher e a ordem;
+     4. toca em "Enviar" e o lote chega no celular do motoboy;
+     5. acompanha o que já foi entregue ("Enviados").
+
+   O auth.js decide qual tela mostrar e chama:
+     empresaUI.mostrar()   -> abre esta tela (conta de empresa logada)
+     empresaUI.esconder()  -> fecha e esquece tudo (saiu da conta / é motoboy)
+
+   Este arquivo é carregado ANTES do auth.js e usa, só na hora de rodar:
+     conta (auth.js)   -> fala com o servidor, já com o "crachá" do login
+     parseOrders       -> parser.js
+     icones            -> icones.js
+   ============================================================ */
+var empresaUI = (function () {
+
+  /* ------------------------------------------------------------
+     1. PREPARO
+     ------------------------------------------------------------ */
+
+  // Gaveta onde o rascunho (pedidos lidos e ainda não enviados) fica guardado neste celular,
+  // para não perder tudo se a página recarregar sem querer.
+  var CHAVE_RASCUNHO = 'empresa:rascunho';
+
+  // O painel da empresa. É criado aqui (como a "porta" do auth.js), então o index.html quase não muda.
+  var painel = document.createElement('section');
+  painel.className = 'wrap empresa';
+  painel.id = 'empresaApp';
+  painel.hidden = true;
+  painel.setAttribute('aria-label', 'Painel da empresa');
+  document.body.appendChild(painel);
+
+  // Tudo que a tela "sabe" fica aqui dentro (a memória da tela).
+  var E = vazio();
+  var timerEnviados = null;   // relógio que atualiza a lista "Enviados"
+  var contaId = 0;            // contador para dar um número único a cada pedido lido
+
+  function vazio() {
+    return {
+      iniciado: false,    // já abriu a tela?
+      carregou: false,    // a lista "Meus motoboys" já veio do servidor?
+      motoboys: [],       // [{ motoboy_id, nome }]
+      motoboyId: null,    // para quem vai o lote
+      pedidos: [],        // os pedidos lidos, em ordem de entrega (o 1º da lista é a 1ª entrega)
+      enviados: [],       // lotes já enviados (vêm do servidor)
+      addAberto: false,   // a caixinha "Adicionar motoboy" está aberta?
+      emailBusca: '',     // e-mail digitado na caixinha
+      achado: null,       // motoboy encontrado pela busca: { motoboy_id, nome }
+      texto: '',          // texto colado na caixa grande
+      ocupado: false      // esperando o servidor responder o envio?
+    };
+  }
+
+
+  /* ------------------------------------------------------------
+     2. AJUDANTES
+     ------------------------------------------------------------ */
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // Protege o HTML (troca < > & " ' por códigos seguros). Tudo que vem de fora passa por aqui.
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  // "6", "6,50", "6.5" -> número. Texto inválido vira 0.
+  function lerDinheiro(txt) {
+    var t = String(txt == null ? '' : txt).trim();
+    if (t.indexOf(',') >= 0) t = t.replace(/\./g, '').replace(',', '.');
+    var n = parseFloat(t);
+    return isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : 0;
+  }
+
+  // 42.5 -> "42,5" (para mostrar dentro do campo). Vazio/nulo -> "".
+  function fmtNum(n) {
+    return n == null || n === '' ? '' : String(n).replace('.', ',');
+  }
+
+  // "2026-11-29T15:30:00Z" -> "29/11 12:30" (na hora do celular).
+  function quando(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    function dois(n) { return (n < 10 ? '0' : '') + n; }
+    return dois(d.getDate()) + '/' + dois(d.getMonth() + 1) + ' ' + dois(d.getHours()) + ':' + dois(d.getMinutes());
+  }
+
+  // Fala com o servidor já com o crachá do login. Devolve { status, dados } (nunca dá erro).
+  function api(metodo, caminho, corpo) {
+    return conta.chamar(metodo, caminho, corpo, conta.token());
+  }
+
+  // Traduz a resposta do servidor numa frase para a tela.
+  function textoDoErro(r, padrao) {
+    if (r.status === 0) return 'Não consegui falar com o servidor. Confira a internet e tente de novo.';
+    if (r.status === 401) return 'Sua sessão venceu. Toque em Sair e entre de novo.';
+    if (r.status === 403) return 'Esta conta não é de empresa.';
+    if (r.status === 413) return 'Lote grande demais. Envie em partes.';
+    if (r.status === 422) return 'Confira os campos e tente de novo.';
+    if (r.status >= 500) return 'O servidor teve um problema. Tente de novo em instantes.';
+    if (r.dados && typeof r.dados.detail === 'string') return r.dados.detail;   // frase pronta do servidor
+    return padrao;
+  }
+
+  // Mostra (ou esconde, se vazio) a mensagem do topo. tipo: 'warn' (laranja) ou 'ok' (verde).
+  function aviso(texto, tipo) {
+    var el = $('emp-msg');
+    if (!el) return;
+    el.className = 'notice ' + (tipo || 'warn');
+    el.textContent = texto || '';
+    el.hidden = !texto;
+    if (texto) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  // O nome do motoboy escolhido (para escrever no botão "Enviar para Glauco").
+  function nomeDoMotoboy() {
+    for (var i = 0; i < E.motoboys.length; i++) {
+      if (E.motoboys[i].motoboy_id === E.motoboyId) return E.motoboys[i].nome;
+    }
+    return '';
+  }
+
+  function achar(uid) {
+    for (var i = 0; i < E.pedidos.length; i++) if (E.pedidos[i].uid === uid) return i;
+    return -1;
+  }
+
+
+  /* ------------------------------------------------------------
+     3. RASCUNHO (guardado só neste celular)
+     Fica amarrado ao e-mail da conta: outra conta no mesmo celular não vê o rascunho.
+     ------------------------------------------------------------ */
+  function emailDaConta() {
+    var u = conta.usuario() || {};
+    return u.email || '';
+  }
+
+  function salvarRascunho() {
+    try {
+      localStorage.setItem(CHAVE_RASCUNHO, JSON.stringify({
+        email: emailDaConta(), motoboyId: E.motoboyId, pedidos: E.pedidos, texto: E.texto
+      }));
+    } catch (e) {}   // celular bloqueando o armazenamento: segue sem rascunho
+  }
+
+  function lerRascunho() {
+    try {
+      var d = JSON.parse(localStorage.getItem(CHAVE_RASCUNHO) || 'null');
+      if (!d || d.email !== emailDaConta()) return;
+      E.motoboyId = d.motoboyId || null;
+      E.pedidos = Array.isArray(d.pedidos) ? d.pedidos : [];
+      E.texto = typeof d.texto === 'string' ? d.texto : '';
+    } catch (e) {}
+  }
+
+  function limparRascunho() {
+    try { localStorage.removeItem(CHAVE_RASCUNHO); } catch (e) {}
+  }
+
+
+  /* ------------------------------------------------------------
+     4. PEDIDOS
+     ------------------------------------------------------------ */
+
+  // Transforma o pedido que o parser leu num pedido "editável" da tela.
+  // Os números ficam como TEXTO ("42,5") para dar para digitar à vontade.
+  function novoPedido(o) {
+    var pay = o.pay || {};
+    contaId++;
+    return {
+      uid: 'p' + Date.now().toString(36) + contaId,
+      name: o.name || '',
+      bairro: o.bairro || '',
+      addr: o.addr || '',
+      forma: pay.kind || 'unknown',        // 'dinheiro' | 'cartao' | 'pix' | 'pago' | 'unknown' | 'none'
+      valor: fmtNum(pay.amount),
+      troco: fmtNum(pay.trocoPara),
+      via: pay.via || '',
+      refriTxt: (o.refri || []).join(', '),
+      obsTxt: (o.obs || []).join(' · '),
+      talher: null,                         // null = não informado | true = com talher | false = sem talher
+      date: o.date || '',
+      time: o.time || ''
+    };
+  }
+
+  // O que está faltando conferir neste pedido? (lista de textos; vazia = tudo certo)
+  // Endereço NÃO entra aqui: a empresa pode mandar só o nome quando o motoboy já conhece o cliente.
+  function problemas(p) {
+    var r = [];
+    if (!p.name.trim()) r.push('sem nome');
+    if (p.forma === 'unknown' || p.forma === 'none') r.push('forma de pagamento');
+    else if (p.forma !== 'pago' && !lerDinheiro(p.valor)) r.push('valor');
+    return r;
+  }
+
+  // Monta o pedido no formato que o servidor guarda (os mesmos nomes de campo do app do motoboy).
+  function paraEnvio(p, i) {
+    var troco = lerDinheiro(p.troco);
+    var forma = (p.forma === 'none') ? 'unknown' : p.forma;
+    return {
+      name: p.name.trim(),
+      bairro: p.bairro.trim(),
+      addr: p.addr.trim(),
+      semEnd: false,
+      pay: {
+        kind: forma,
+        amount: lerDinheiro(p.valor) || null,
+        trocoPara: forma === 'dinheiro' && troco ? troco : null,
+        via: p.via || ''
+      },
+      refri: p.refriTxt.split(',').map(function (x) { return x.trim(); }).filter(Boolean),
+      obs: p.obsTxt.trim() ? [p.obsTxt.trim()] : [],
+      talher: p.talher,
+      ordem: i + 1,               // a posição na lista = a ordem de entrega
+      date: p.date,
+      time: p.time
+    };
+  }
+
+
+  /* ------------------------------------------------------------
+     5. DESENHO DA TELA
+     ------------------------------------------------------------ */
+
+  // Bloco "Enviar para": os motoboys cadastrados + a caixinha de adicionar.
+  function motoboysHTML() {
+    var h = '<section class="emp-bloco" aria-labelledby="emp-t-mb"><h2 id="emp-t-mb">Enviar para</h2>';
+
+    if (!E.carregou) {
+      h += '<p class="hint">Conectando ao servidor… pode levar até 1 minuto na primeira vez.</p>';
+    } else if (!E.motoboys.length) {
+      h += '<p class="hint">Você ainda não cadastrou nenhum motoboy. Toque em “Adicionar motoboy” e digite o e-mail da conta dele.</p>';
+    } else {
+      h += '<div class="seg" role="radiogroup" aria-label="Motoboy">';
+      E.motoboys.forEach(function (m) {
+        h += '<button class="b2" type="button" role="radio" data-emp="mb" data-id="' + m.motoboy_id + '" aria-checked="' +
+             (m.motoboy_id === E.motoboyId) + '" aria-pressed="' + (m.motoboy_id === E.motoboyId) + '">' + esc(m.nome) + '</button>';
+      });
+      h += '</div>';
+    }
+
+    if (E.carregou) {
+      if (!E.addAberto) {
+        h += '<button class="b2 emp-add-btn" type="button" data-emp="add-abrir">' + icones.svg('mais', 20) + '<span>Adicionar motoboy</span></button>';
+      } else {
+        h += '<div class="emp-add">' +
+          '<div class="f"><label class="lab" for="emp-mb-email">E-mail do motoboy</label>' +
+          '<input class="in" id="emp-mb-email" type="email" autocomplete="off" autocapitalize="none" spellcheck="false" ' +
+          'placeholder="o e-mail da conta dele no MotoGiro" value="' + esc(E.emailBusca) + '" data-emp-email="1"></div>';
+        if (E.achado) {
+          h += '<div class="notice ok">Encontrei: <b>' + esc(E.achado.nome) + '</b></div>' +
+               '<div class="row"><button class="b1" type="button" data-emp="add-ok">Adicionar à minha lista</button>' +
+               '<button class="b2" type="button" data-emp="add-fechar">Cancelar</button></div>';
+        } else {
+          h += '<div class="row"><button class="b1" type="button" data-emp="buscar">Buscar</button>' +
+               '<button class="b2" type="button" data-emp="add-fechar">Cancelar</button></div>';
+        }
+        h += '</div>';
+      }
+    }
+    return h + '</section>';
+  }
+
+  // Bloco "Pedidos": caixa de colar + botões.
+  function colarHTML() {
+    return '<section class="emp-bloco" aria-labelledby="emp-t-pd"><h2 id="emp-t-pd">Pedidos</h2>' +
+      '<label class="lab" for="emp-src">Cole as mensagens do WhatsApp</label>' +
+      '<textarea class="in emp-src" id="emp-src" spellcheck="false" placeholder="Cole aqui as mensagens do WhatsApp">' + esc(E.texto) + '</textarea>' +
+      '<div class="row"><button class="b2" type="button" data-emp="colar">' + icones.svg('prancheta', 20) + '<span>Colar</span></button>' +
+      '<button class="b1" type="button" data-emp="ler">Ler pedidos</button></div></section>';
+  }
+
+  // Um card de pedido, para conferir e marcar.
+  function cardHTML(p, i) {
+    var id = 'emp-' + p.uid + '-';
+    var ruins = problemas(p);
+    var ultimo = i === E.pedidos.length - 1;
+
+    var formas = [['dinheiro', 'Dinheiro'], ['cartao', 'Cartão'], ['pix', 'Pix'], ['pago', 'Pago']].map(function (f) {
+      return '<button class="b2" type="button" data-emp="forma" data-uid="' + p.uid + '" data-v="' + f[0] + '" aria-pressed="' + (p.forma === f[0]) + '">' + f[1] + '</button>';
+    }).join('');
+
+    var h = '<article class="card emp-card" data-uid="' + p.uid + '">' +
+      '<div class="meta emp-meta"><span class="idx">' + (i + 1) + 'ª entrega</span>' +
+      (ruins.length ? '<span class="chip warn">Conferir: ' + esc(ruins.join(', ')) + '</span>' : '<span class="chip ok">Pronto</span>') +
+      '<span class="emp-ord">' +
+        '<button class="emp-mini" type="button" data-emp="sobe" data-uid="' + p.uid + '" aria-label="Subir na ordem"' + (i === 0 ? ' disabled' : '') + '>▲</button>' +
+        '<button class="emp-mini" type="button" data-emp="desce" data-uid="' + p.uid + '" aria-label="Descer na ordem"' + (ultimo ? ' disabled' : '') + '>▼</button>' +
+        '<button class="emp-mini" type="button" data-emp="tira" data-uid="' + p.uid + '" aria-label="Tirar este pedido">' + icones.svg('fechar', 18) + '</button>' +
+      '</span></div>' +
+      '<div class="body">' +
+        '<div class="two">' +
+          '<div class="f"><label class="lab" for="' + id + 'name">Nome</label><input class="in" id="' + id + 'name" data-campo="name" data-uid="' + p.uid + '" value="' + esc(p.name) + '" autocomplete="off"></div>' +
+          '<div class="f"><label class="lab" for="' + id + 'bairro">Bairro</label><input class="in" id="' + id + 'bairro" data-campo="bairro" data-uid="' + p.uid + '" value="' + esc(p.bairro) + '" autocomplete="off"></div>' +
+        '</div>' +
+        '<div class="f"><label class="lab" for="' + id + 'addr">Endereço (pode deixar em branco se o motoboy já conhece)</label>' +
+          '<input class="in ad" id="' + id + 'addr" data-campo="addr" data-uid="' + p.uid + '" value="' + esc(p.addr) + '" placeholder="Rua X, 123" autocomplete="off"></div>' +
+        '<div class="f"><span class="lab">Pagamento</span><div class="seg">' + formas + '</div>' +
+          '<div class="pay-in">' +
+            '<div class="f"><label class="lab" for="' + id + 'valor">Valor (R$)</label><input class="in sm" id="' + id + 'valor" inputmode="decimal" data-campo="valor" data-uid="' + p.uid + '" value="' + esc(p.valor) + '" autocomplete="off"></div>' +
+            (p.forma === 'dinheiro'
+              ? '<div class="f"><label class="lab" for="' + id + 'troco">Troco pra (R$)</label><input class="in sm" id="' + id + 'troco" inputmode="decimal" data-campo="troco" data-uid="' + p.uid + '" value="' + esc(p.troco) + '" placeholder="opcional" autocomplete="off"></div>'
+              : '') +
+          '</div></div>' +
+        '<div class="f"><label class="lab" for="' + id + 'refriTxt">Refri</label>' +
+          '<input class="in refri' + (p.refriTxt.trim() ? ' has' : '') + '" id="' + id + 'refriTxt" data-campo="refriTxt" data-uid="' + p.uid + '" value="' + esc(p.refriTxt) + '" placeholder="sem refri" autocomplete="off"></div>' +
+        '<div class="f"><label class="lab" for="' + id + 'obsTxt">Observação</label>' +
+          '<input class="in" id="' + id + 'obsTxt" data-campo="obsTxt" data-uid="' + p.uid + '" value="' + esc(p.obsTxt) + '" placeholder="sem observação" autocomplete="off"></div>' +
+        '<div class="f"><span class="lab">Talher</span><div class="seg">' +
+          '<button class="b2" type="button" data-emp="talher" data-uid="' + p.uid + '" data-v="sim" aria-pressed="' + (p.talher === true) + '">Com talher</button>' +
+          '<button class="b2" type="button" data-emp="talher" data-uid="' + p.uid + '" data-v="nao" aria-pressed="' + (p.talher === false) + '">Sem talher</button>' +
+        '</div></div>' +
+      '</div></article>';
+    return h;
+  }
+
+  // Redesenha a tela toda. Só é chamado quando algo MUDA DE FORMA (adicionar/tirar/mover pedido,
+  // trocar forma de pagamento...), nunca a cada letra digitada. Guarda o campo onde o cursor estava
+  // e devolve o cursor para lá depois.
+  function desenhar() {
+    var ativo = document.activeElement;
+    var idAtivo = (ativo && painel.contains(ativo)) ? ativo.id : '';
+    var iniSel = null, fimSel = null;
+    try { if (idAtivo) { iniSel = ativo.selectionStart; fimSel = ativo.selectionEnd; } } catch (e) {}
+
+    var u = conta.usuario() || {};
+    var n = E.pedidos.length;
+    var nomeMb = nomeDoMotoboy();
+
+    var h = '<header class="topo emp-topo">' +
+        '<div class="saud"><span class="saud-1">Conta de empresa</span><b class="saud-2">' + esc(u.nome || u.email || '') + '</b></div>' +
+        '<button class="b2 emp-sair" type="button" data-c="sair">' + icones.svg('sair', 20) + '<span>Sair</span></button>' +
+      '</header>' +
+      '<div class="notice warn" id="emp-msg" hidden></div>' +
+      motoboysHTML() +
+      colarHTML();
+
+    if (n) {
+      h += '<div class="rota-h"><div class="rota-tx"><h2 class="rota-t">Pedidos para enviar</h2>' +
+           '<p class="rota-sub">' + n + (n === 1 ? ' pedido' : ' pedidos') + ' · a ordem da lista é a ordem de entrega</p></div>' +
+           '<button class="icon-btn" type="button" data-emp="limpar" aria-label="Limpar a lista">' + icones.svg('lixeira', 22) + '</button></div>' +
+           '<section class="list" aria-label="Pedidos">' + E.pedidos.map(cardHTML).join('') + '</section>' +
+           '<div class="emp-enviar"><button class="b1" type="button" data-emp="enviar"' + (E.ocupado ? ' disabled' : '') + '>' +
+           (E.ocupado ? 'Enviando… o servidor pode demorar até 1 minuto' :
+             (nomeMb ? 'Enviar para ' + esc(nomeMb) + ' (' + n + ')' : 'Escolha o motoboy para enviar')) +
+           '</button></div>';
+    }
+
+    h += '<section class="emp-bloco" aria-labelledby="emp-t-env"><div class="emp-env-h"><h2 id="emp-t-env">Enviados</h2>' +
+         '<button class="link" type="button" data-emp="atualizar">Atualizar</button></div>' +
+         '<div id="emp-enviados"></div></section>';
+
+    painel.innerHTML = h;
+    desenharEnviados();
+
+    if (idAtivo) {
+      var el = $(idAtivo);
+      if (el) {
+        el.focus();
+        try { if (iniSel !== null) el.setSelectionRange(iniSel, fimSel); } catch (e) {}
+      }
+    }
+  }
+
+  // Só a lista "Enviados" (separada, para poder atualizar sozinha sem tirar o cursor dos campos).
+  function desenharEnviados() {
+    var el = $('emp-enviados');
+    if (!el) return;
+    if (!E.enviados.length) { el.innerHTML = '<p class="hint">Nada enviado ainda.</p>'; return; }
+
+    el.innerHTML = E.enviados.slice(0, 6).map(function (l) {
+      var total = l.pedidos.length;
+      var feitos = l.pedidos.filter(function (p) { return p.entregue; }).length;
+      var faltam = total - feitos;
+      var estado = faltam === 0 ? 'Tudo entregue' : (l.recebido_em ? 'Faltam ' + faltam : 'Aguardando o motoboy abrir o app');
+      return '<div class="emp-lote">' +
+        '<div class="emp-lote-h"><b>' + esc(quando(l.criado_em)) + ' · ' + esc(l.motoboy_nome) + '</b>' +
+        '<span class="chip ' + (faltam === 0 ? 'ok' : 'warn') + '">' + feitos + ' de ' + total + '</span></div>' +
+        '<p class="hint">' + esc(estado) + '</p>' +
+        '<ul class="emp-lote-ped">' + l.pedidos.map(function (p) {
+          return '<li class="' + (p.entregue ? 'feito' : '') + '"><span aria-hidden="true">' + (p.entregue ? '✓' : '○') + '</span> ' +
+                 esc(p.name || 'sem nome') + '</li>';
+        }).join('') + '</ul></div>';
+    }).join('');
+  }
+
+
+  /* ------------------------------------------------------------
+     6. AÇÕES
+     ------------------------------------------------------------ */
+
+  // Traz do servidor a lista "Meus motoboys".
+  function carregarMotoboys() {
+    return api('GET', '/contatos').then(function (r) {
+      if (r.status === 200 && Array.isArray(r.dados)) {
+        E.motoboys = r.dados;
+        var existe = E.motoboys.some(function (m) { return m.motoboy_id === E.motoboyId; });
+        if (!existe) E.motoboyId = E.motoboys.length === 1 ? E.motoboys[0].motoboy_id : null;   // só 1 motoboy: já vem escolhido
+        E.carregou = true;
+        desenhar();
+      } else {
+        E.carregou = true;
+        desenhar();
+        aviso(textoDoErro(r, 'Não consegui carregar sua lista de motoboys.'));
+      }
+    });
+  }
+
+  // Traz do servidor os lotes já enviados (e quais pedidos já foram entregues).
+  function carregarEnviados() {
+    return api('GET', '/lotes/enviados').then(function (r) {
+      if (r.status === 200 && Array.isArray(r.dados)) { E.enviados = r.dados; desenharEnviados(); }
+    });
+  }
+
+  // "Adicionar motoboy", passo 1: procura pelo e-mail e mostra só o nome.
+  function buscar() {
+    var email = ($('emp-mb-email').value || '').trim();
+    E.emailBusca = email;
+    if (!/^\S+@\S+\.\S+$/.test(email)) { aviso('Confira o e-mail do motoboy.'); return; }
+    aviso('');
+    api('POST', '/contatos/buscar', { email: email }).then(function (r) {
+      if (r.status === 200 && r.dados) { E.achado = r.dados; desenhar(); return; }
+      if (r.status === 404) { aviso('Não encontramos um motoboy com esse e-mail. Confira se ele criou a conta como motoboy e confirmou o e-mail.'); return; }
+      aviso(textoDoErro(r, 'Não consegui buscar agora.'));
+    });
+  }
+
+  // "Adicionar motoboy", passo 2: a empresa confirmou o nome, então guarda na lista.
+  function adicionar() {
+    if (!E.achado) return;
+    var id = E.achado.motoboy_id;
+    api('POST', '/contatos', { motoboy_id: id }).then(function (r) {
+      if (r.status === 200) {
+        E.motoboyId = id;
+        E.addAberto = false; E.achado = null; E.emailBusca = '';
+        salvarRascunho();
+        carregarMotoboys().then(function () { aviso('Motoboy adicionado.', 'ok'); });
+        return;
+      }
+      aviso(textoDoErro(r, 'Não consegui adicionar o motoboy.'));
+    });
+  }
+
+  // Lê o texto colado e acrescenta os pedidos à lista.
+  function ler() {
+    var caixa = $('emp-src');
+    var txt = caixa ? caixa.value : E.texto;
+    if (!String(txt || '').trim()) { aviso('Cole as mensagens do WhatsApp primeiro.'); return; }
+    var r = parseOrders(txt);    // o mesmo leitor do app do motoboy (parser.js)
+    if (!r.orders.length) { aviso('Não consegui ler nenhum pedido nesse texto.'); return; }
+    r.orders.forEach(function (o) { E.pedidos.push(novoPedido(o)); });
+    E.texto = '';
+    salvarRascunho();
+    desenhar();
+    aviso(r.orders.length + (r.orders.length === 1 ? ' pedido lido.' : ' pedidos lidos.') +
+          (r.ignored ? ' ' + r.ignored + ' mensagem(ns) não deu para entender.' : '') + ' Confira cada um antes de enviar.', 'ok');
+  }
+
+  // Botão "Colar": lê a área de transferência. Se o celular não deixar, a pessoa cola na caixa.
+  function colar() {
+    if (!(navigator.clipboard && navigator.clipboard.readText)) {
+      aviso('Seu celular não deixou colar sozinho. Segure o dedo na caixa abaixo e toque em Colar.');
+      var c = $('emp-src'); if (c) c.focus();
+      return;
+    }
+    navigator.clipboard.readText().then(function (txt) {
+      if (!String(txt || '').trim()) { aviso('Não há nada copiado.'); return; }
+      var c = $('emp-src'); if (c) c.value = txt;
+      E.texto = txt;
+      ler();
+    }).catch(function () {
+      aviso('Não consegui colar sozinho. Segure o dedo na caixa abaixo e toque em Colar.');
+      var c = $('emp-src'); if (c) c.focus();
+    });
+  }
+
+  // Envia o lote para o motoboy escolhido.
+  function enviar() {
+    if (E.ocupado) return;
+    if (!E.motoboyId) { aviso('Escolha para qual motoboy enviar.'); return; }
+    if (!E.pedidos.length) { aviso('Leia os pedidos antes de enviar.'); return; }
+    var ruins = E.pedidos.filter(function (p) { return problemas(p).length; }).length;
+    if (ruins && !window.confirm(ruins + (ruins === 1 ? ' pedido ainda tem' : ' pedidos ainda têm') + ' algo para conferir. Enviar mesmo assim?')) return;
+
+    var nomeMb = nomeDoMotoboy();
+    var corpo = { motoboy_id: E.motoboyId, pedidos: E.pedidos.map(paraEnvio) };
+    E.ocupado = true;
+    desenhar();
+    api('POST', '/lotes', corpo).then(function (r) {
+      E.ocupado = false;
+      if (r.status === 201) {
+        var enviados = E.pedidos.length;
+        E.pedidos = []; E.texto = '';
+        limparRascunho();
+        desenhar();
+        aviso('Enviado para ' + nomeMb + ': ' + enviados + (enviados === 1 ? ' pedido.' : ' pedidos.'), 'ok');
+        carregarEnviados();
+        return;
+      }
+      desenhar();
+      aviso(textoDoErro(r, 'Não consegui enviar. Seus pedidos continuam aqui; tente de novo.'));
+    });
+  }
+
+
+  /* ------------------------------------------------------------
+     7. EVENTOS (um ouvinte só para a tela inteira)
+     ------------------------------------------------------------ */
+
+  // Cliques nos botões (todos têm data-emp="...").
+  painel.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-emp]');
+    if (!b || b.disabled) return;
+    var a = b.getAttribute('data-emp');
+    var uid = b.getAttribute('data-uid');
+    var i = uid ? achar(uid) : -1;
+
+    if (a === 'mb') { E.motoboyId = parseInt(b.getAttribute('data-id'), 10); salvarRascunho(); desenhar(); }
+    else if (a === 'add-abrir') { E.addAberto = true; E.achado = null; desenhar(); var m = $('emp-mb-email'); if (m) m.focus(); }
+    else if (a === 'add-fechar') { E.addAberto = false; E.achado = null; E.emailBusca = ''; desenhar(); }
+    else if (a === 'buscar') buscar();
+    else if (a === 'add-ok') adicionar();
+    else if (a === 'colar') colar();
+    else if (a === 'ler') ler();
+    else if (a === 'atualizar') carregarEnviados();
+    else if (a === 'enviar') enviar();
+    else if (a === 'limpar') {
+      if (window.confirm('Tirar todos os pedidos da lista?')) { E.pedidos = []; limparRascunho(); desenhar(); }
+    }
+    else if (i >= 0) {
+      var p = E.pedidos[i];
+      if (a === 'sobe' && i > 0) { E.pedidos.splice(i, 1); E.pedidos.splice(i - 1, 0, p); }
+      else if (a === 'desce' && i < E.pedidos.length - 1) { E.pedidos.splice(i, 1); E.pedidos.splice(i + 1, 0, p); }
+      else if (a === 'tira') E.pedidos.splice(i, 1);
+      else if (a === 'forma') {
+        p.forma = b.getAttribute('data-v');
+        if (p.forma !== 'dinheiro') p.troco = '';   // troco só existe em dinheiro
+      }
+      else if (a === 'talher') {
+        var v = b.getAttribute('data-v') === 'sim';
+        p.talher = (p.talher === v) ? null : v;     // tocar de novo no que já está marcado desmarca
+      }
+      salvarRascunho();
+      desenhar();
+    }
+  });
+
+  // Digitando nos campos: só atualiza a memória (não redesenha, para o cursor não pular).
+  painel.addEventListener('input', function (e) {
+    var el = e.target;
+    if (el.id === 'emp-src') { E.texto = el.value; salvarRascunho(); return; }
+    if (el.hasAttribute('data-emp-email')) { E.emailBusca = el.value; return; }
+    var campo = el.getAttribute('data-campo');
+    if (!campo) return;
+    var i = achar(el.getAttribute('data-uid'));
+    if (i < 0) return;
+    E.pedidos[i][campo] = el.value;
+    if (campo === 'refriTxt') el.classList.toggle('has', !!el.value.trim());   // refri preenchido fica colorido
+    salvarRascunho();
+  });
+
+
+  /* ------------------------------------------------------------
+     8. ABRIR E FECHAR (chamados pelo auth.js)
+     ------------------------------------------------------------ */
+  function mostrar() {
+    if (E.iniciado) return;          // já está aberta
+    E.iniciado = true;
+    lerRascunho();
+    painel.hidden = false;
+    window.scrollTo(0, 0);
+    desenhar();
+    carregarMotoboys();
+    carregarEnviados();
+    // A cada 15 segundos atualiza "Enviados" (só se a tela estiver à vista).
+    clearInterval(timerEnviados);
+    timerEnviados = setInterval(function () { if (!document.hidden) carregarEnviados(); }, 15000);
+  }
+
+  function esconder() {
+    clearInterval(timerEnviados);
+    painel.hidden = true;
+    painel.innerHTML = '';
+    E = vazio();                     // esquece tudo (o rascunho continua guardado no celular, amarrado ao e-mail)
+  }
+
+  return { mostrar: mostrar, esconder: esconder };
+
+})();
