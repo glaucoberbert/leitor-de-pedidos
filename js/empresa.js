@@ -275,7 +275,9 @@ var empresaUI = (function () {
       '<label class="lab" for="emp-src">Cole as mensagens do WhatsApp</label>' +
       '<textarea class="in emp-src" id="emp-src" spellcheck="false" placeholder="Cole aqui as mensagens do WhatsApp">' + esc(E.texto) + '</textarea>' +
       '<div class="row"><button class="b2" type="button" data-emp="colar">' + icones.svg('prancheta', 20) + '<span>Colar</span></button>' +
-      '<button class="b1" type="button" data-emp="ler">Ler pedidos</button></div></section>';
+      '<button class="b1" type="button" data-emp="ler">Ler pedidos</button></div>' +
+      // NOVO: pedido digitado na mão (quando a mensagem não vem no padrão, ou o cliente fez o pedido por fora).
+      '<button class="b2 emp-add-btn" type="button" data-emp="manual">' + icones.svg('mais', 20) + '<span>Inserir pedido manualmente</span></button></section>';
   }
 
   // Um card de pedido, para conferir e marcar.
@@ -465,6 +467,20 @@ var empresaUI = (function () {
           (r.ignored ? ' ' + r.ignored + ' mensagem(ns) não deu para entender.' : '') + ' Confira cada um antes de enviar.', 'ok');
   }
 
+  // NOVO: "Inserir pedido manualmente": acrescenta um card em branco no fim da lista, já com o cursor no nome.
+  // O card tem os mesmos campos dos outros (nome, bairro, endereço, pagamento, refri, observação, talher).
+  function manual() {
+    var p = novoPedido({});
+    E.pedidos.push(p);
+    salvarRascunho();
+    desenhar();
+    var campo = $('emp-' + p.uid + '-name');
+    if (campo) {
+      try { campo.scrollIntoView({ block: 'center' }); } catch (e) {}
+      campo.focus();
+    }
+  }
+
   // Botão "Colar": lê a área de transferência. Se o celular não deixar, a pessoa cola na caixa.
   function colar() {
     if (!(navigator.clipboard && navigator.clipboard.readText)) {
@@ -531,6 +547,7 @@ var empresaUI = (function () {
     else if (a === 'add-ok') adicionar();
     else if (a === 'colar') colar();
     else if (a === 'ler') ler();
+    else if (a === 'manual') manual();
     else if (a === 'atualizar') carregarEnviados();
     else if (a === 'enviar') enviar();
     else if (a === 'limpar') {

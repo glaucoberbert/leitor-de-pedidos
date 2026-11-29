@@ -80,7 +80,11 @@
     ignored: 0,              // mensagens que o parser não entendeu
     // O turno (entregas do dia). null = fechado.
     // { id, abertoEm, adiantamento, rotas: [ { id, servicoId, servicoNome, fimEm, entregas: [...] } ] }
-    turno: null
+    turno: null,
+    // NOVO: lotes que uma EMPRESA mandou para este motoboy (veja a seção "LOTES DA EMPRESA").
+    fila: [],    // lotes recebidos que ainda não entraram na rota: { id, empresa, modo: 'novo' | 'proxima', pedidos: [...] }
+    sync: [],    // "entregue" que ainda não foi avisado ao servidor: { l: id do lote, n: nº do pedido, e: true/false }
+    vistos: []   // números dos lotes já recebidos (para um lote nunca entrar duas vezes)
   };
 
   // Coisas só da tela, que NÃO precisam ser salvas.
@@ -348,13 +352,16 @@
     var pc = payChip(o);
     var chips = chipHTML(pc.ic, pc.txt, pc.warn ? 'w' : '');
     if (o.refriText && o.refriText.trim()) chips += chipHTML('refri', o.refriText.trim(), 'w');
+    // NOVO: talher que a empresa marcou no lote ("com" chama atenção; "sem" é só aviso).
+    if (o.talher === true) chips += chipHTML('check', 'Com talher', 'w');
+    else if (o.talher === false) chips += chipHTML('fechar', 'Sem talher', '');
     if (pending(o) && !o.feito && !pc.warn) chips += chipHTML('alerta', 'Conferir', 'w2');   // pendência que não é o pagamento
 
     var nome = o.name.trim() || 'Sem nome', bairro = o.bairro.trim();
     var end = o.addr.trim() || 'Sem endereço';
     return '<button class="bola" type="button" role="checkbox" data-act="feito-sw" aria-checked="' + (o.feito ? 'true' : 'false') + '" aria-label="Entregue">' + icones.svg('check', 20) + '</button>' +
       '<button class="info" type="button" data-act="toggle" aria-expanded="' + (o.aberto ? 'true' : 'false') + '" aria-label="Abrir ou fechar os detalhes deste pedido">' +
-        '<span class="l1"><b>' + esc(nome) + '</b>' + (bairro ? '<span class="bai"> · ' + esc(bairro) + '</span>' : '') + '</span>' +
+        '<span class="l1">' + (o.ordemN ? '<span class="ord" title="Ordem de entrega definida pela empresa">' + o.ordemN + 'ª</span>' : '') + '<b>' + esc(nome) + '</b>' + (bairro ? '<span class="bai"> · ' + esc(bairro) + '</span>' : '') + '</span>' +
         '<span class="l2">' + esc(end) + '</span>' +
         '<span class="chips">' + chips + '</span>' +
       '</button>';
@@ -548,6 +555,15 @@
       if (!semGrupos) {
         var ga = a.o.feito ? 1 : 0, gb = b.o.feito ? 1 : 0;
         if (ga !== gb) return ga - gb;
+        // NOVO: pedidos que vieram de um lote da empresa (têm "seq") ficam na ORDEM DE ENTREGA que a empresa
+        // definiu, no topo do grupo "faltam entregar". Os demais continuam em ordem alfabética, logo depois.
+        if (!ga) {
+          var sa = a.o.seq || 0, sb = b.o.seq || 0;
+          if (sa || sb) {
+            if (!sa !== !sb) return sa ? -1 : 1;
+            if (sa !== sb) return sa - sb;
+          }
+        }
       }
       var na = (a.o.name || '').trim(), nb = (b.o.name || '').trim();
       if (!na !== !nb) return na ? -1 : 1;
@@ -717,6 +733,7 @@
     renderAll();
     setStatus('Rota salva: ' + plural(lista.length, 'entrega', 'entregas') + '.', 'ok');
     queueSave();
+    processarFila(true);   // NOVO: se tem uma "próxima rota" esperando (lote da empresa), ela entra agora
   }
 
   // Se a rota atual tem entregas marcadas e ainda não foi terminada,
@@ -736,7 +753,8 @@
 
   // Pedido digitado na mão (botão "Inserir dados manualmente"). Não vem do texto colado.
   // (Os cards antigos já salvos só têm time 'manual', por isso conferimos os dois.)
-  function ehManual(o) { return !!o && (o.manual === true || o.time === 'manual'); }
+  // NOVO: pedido que veio de um lote da empresa (tem loteId) também não pode ser apagado pelo "Ler pedidos".
+  function ehManual(o) { return !!o && (o.manual === true || o.time === 'manual' || !!o.loteId); }
 
   function lerDaCaixa() {
     S.texto = ta.value;
@@ -965,6 +983,10 @@
     });
     S.ignored = saved.ignored || 0;
     S.turno = saved.turno || null;
+    // NOVO: o que veio das empresas (dados salvos por versões antigas não têm esses campos).
+    S.fila = Array.isArray(saved.fila) ? saved.fila : [];
+    S.sync = Array.isArray(saved.sync) ? saved.sync : [];
+    S.vistos = Array.isArray(saved.vistos) ? saved.vistos : [];
     if (!S.servicos.some(function (s) { return s.id === S.servicoId; })) S.servicoId = S.servicos[0].id;
   }
 
@@ -1086,6 +1108,7 @@
     }
     renderTurno();
     renderServicos();
+    renderLotes();   // NOVO: avisos de lote que chegou da empresa
     renderList();
     updateSummary();
     $('demo').hidden = !S.demo;
@@ -1109,6 +1132,7 @@
       o.feito = !o.feito;
       S.orders = ordenarPorNome(S.orders);
       renderList(); updateSummary(); queueSave();
+      marcarStatus(o);   // NOVO: se o pedido veio de uma empresa, avisa a empresa (entregue ou desfeito)
     }
     else if (act === 'toggle') { o.aberto = !o.aberto; patchCard(i); queueSave(); }   // NOVO: aberto = mostra os campos
     else if (act === 'copy-refri') copyText(o.refriText.trim(), b, card.querySelector('[data-f="refriText"]'));
@@ -1476,6 +1500,213 @@
 
 
   /* ----------------------------------------------------------
+     NOVO — LOTES DA EMPRESA
+     A empresa (ex.: Paradise Food) cola os pedidos no app dela e manda para você pelo servidor.
+     Aqui, no app do motoboy:
+       1) a cada poucos segundos o app pergunta ao servidor se chegou lote novo (GET /lotes/novos);
+       2) o lote vai para a fila (S.fila), é SALVO neste aparelho e só então o servidor é avisado "já recebi"
+          (assim, se o app fechar no meio, o lote não se perde);
+       3) rota vazia -> o lote entra direto; rota em andamento -> aparece um aviso e VOCÊ escolhe:
+          "Adicionar à rota atual" ou deixar como "Próxima rota" (entra sozinha quando a atual terminar);
+       4) cada "entregue" que você marca volta para a empresa (PUT .../entregue). Sem sinal, o aviso fica
+          guardado em S.sync e é enviado quando a internet voltar.
+     ---------------------------------------------------------- */
+
+  var lt = { buscando: false, enviando: false, timer: null };   // evita duas conversas ao mesmo tempo com o servidor
+  var appEl = document.querySelector('main');                    // o app (fica escondido até entrar)
+
+  // Só conta de motoboy logada, com o app à vista e os dados já carregados, conversa com o servidor sobre lotes.
+  function lotesAtivos() {
+    return !!(window.conta && conta.logado() && conta.tipo() === 'motoboy' && conta.token()) &&
+           ui.pronto && !ui.semSalvar && !!appEl && !appEl.hidden;
+  }
+
+  // Tira acento e maiúscula, para comparar "Paradise Food" com "paradise food".
+  function normNome(s) {
+    var t = String(s || '').trim().toLowerCase();
+    return t.normalize ? t.normalize('NFD').replace(/[̀-ͯ]/g, '') : t;
+  }
+
+  // Acha, entre as suas empresas (serviços), a que tem o mesmo nome de quem mandou o lote.
+  function servicoPorNome(nome) {
+    var alvo = normNome(nome);
+    return S.servicos.filter(function (s) { return normNome(s.nome) === alvo; })[0] || null;
+  }
+
+  function rotaVazia() { return S.demo || !S.orders.length; }
+
+  // Transforma um pedido do lote (formato do servidor) num card da rota (formato do app).
+  function pedidoDoLote(item, p) {
+    var v = svc(S.servicoId).valor;
+    var pay = p.pay || {};
+    var amount = typeof pay.amount === 'number' ? pay.amount : null;
+    var troco = typeof pay.trocoPara === 'number' ? pay.trocoPara : null;
+    var refri = Array.isArray(p.refri) ? p.refri.map(String) : [];
+    var obs = Array.isArray(p.obs) ? p.obs.map(String) : [];
+    var ordem = p.ordem || p.n || 0;
+    return {
+      id: uid(),
+      name: String(p.name || ''), bairro: String(p.bairro || ''), addr: String(p.addr || ''),
+      semEnd: !!p.semEnd,
+      pay: { kind: pay.kind || 'unknown', amount: amount, trocoPara: troco, via: pay.via || '' },
+      refri: refri, obs: obs, warn: '',
+      date: '', time: '',
+      refriText: refri.join(' + '), obsText: obs.join(' · '),
+      feito: false,
+      valor: v, valorTxt: fmtNum(v), valorManual: false,
+      payTxt: fmtNum(amount), trocoTxt: fmtNum(troco),
+      // marcas do lote: quem mandou, qual é o pedido lá no servidor e a ordem de entrega
+      loteId: item.id, loteN: p.n, seq: item.id * 1000 + ordem, ordemN: ordem,
+      empresa: item.empresa,
+      talher: typeof p.talher === 'boolean' ? p.talher : null
+    };
+  }
+
+  // Coloca um lote da fila dentro da rota atual.
+  // "aposTerminar" = true quando isso acontece logo depois de "Terminar rota" (só muda a frase do aviso).
+  function carregarLote(item, aposTerminar) {
+    var k = S.fila.indexOf(item);
+    if (k < 0) return;
+    S.fila.splice(k, 1);
+    // Se ainda estavam na tela os pedidos de exemplo, eles saem para não se misturar com o real.
+    if (S.demo) { S.orders = []; S.demo = false; S.texto = ''; ta.value = ''; $('demo').hidden = true; }
+    // Rota vazia: se você tem uma empresa com o mesmo nome de quem mandou, ela já vira a empresa da rota
+    // (assim o valor por entrega e o relatório ficam certos).
+    if (!S.orders.length) {
+      var sv = servicoPorNome(item.empresa);
+      if (sv) S.servicoId = sv.id;
+    }
+    var novos = item.pedidos.map(function (p) { return pedidoDoLote(item, p); });
+    S.orders = ordenarPorNome(S.orders.concat(novos));
+    renderAll();
+    queueSave();
+    setStatus((aposTerminar ? 'Rota salva. ' : '') + 'Lote de ' + item.empresa + ' na rota: ' + plural(novos.length, 'pedido', 'pedidos') + '.', 'ok');
+  }
+
+  // Rota vazia e tem lote esperando? Entra o primeiro (quem foi deixado como "próxima rota" tem prioridade).
+  function processarFila(aposTerminar) {
+    if (S.fila.length && rotaVazia()) {
+      var item = S.fila.filter(function (x) { return x.modo === 'proxima'; })[0] || S.fila[0];
+      carregarLote(item, aposTerminar);
+    } else {
+      renderLotes();
+    }
+  }
+
+  // Desenha os avisos de lote (só dos que ainda esperam você decidir).
+  function renderLotes() {
+    var el = $('lotes');
+    if (!el) return;
+    el.innerHTML = S.fila.map(function (it) {
+      var info = plural(it.pedidos.length, 'pedido', 'pedidos') + ' · ' + esc(it.empresa);
+      if (it.modo === 'proxima') {
+        return '<div class="lote lote-prox"><div class="lote-tx"><b>Próxima rota</b><span>' + info + '</span></div>' +
+          '<button class="b2" type="button" data-lote="add" data-id="' + it.id + '">Adicionar agora</button></div>';
+      }
+      return '<div class="lote"><div class="lote-tx"><b>Novo lote de ' + esc(it.empresa) + '</b><span>' + plural(it.pedidos.length, 'pedido', 'pedidos') + '</span></div>' +
+        '<div class="row"><button class="b1" type="button" data-lote="add" data-id="' + it.id + '">Adicionar à rota atual</button>' +
+        '<button class="b2" type="button" data-lote="prox" data-id="' + it.id + '">Próxima rota</button></div></div>';
+    }).join('');
+  }
+
+  $('lotes').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-lote]');
+    if (!b) return;
+    var id = +b.getAttribute('data-id');
+    var item = S.fila.filter(function (x) { return x.id === id; })[0];
+    if (!item) return;
+    if (b.getAttribute('data-lote') === 'add') carregarLote(item);
+    else { item.modo = 'proxima'; renderLotes(); queueSave(); }
+  });
+
+  // Avisa a você (vibração + frase) que chegou lote.
+  function avisoChegada(chegou) {
+    var n = chegou.reduce(function (a, l) { return a + l.pedidos.length; }, 0);
+    setStatus('Chegou lote de ' + (chegou[0].empresa_nome || 'uma empresa') + ': ' + plural(n, 'pedido', 'pedidos') + '.', 'ok');
+    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (e) {}
+  }
+
+  // Pergunta ao servidor se chegou lote novo.
+  function buscarLotes() {
+    if (lt.buscando || !lotesAtivos()) return;
+    lt.buscando = true;
+    conta.chamar('GET', '/lotes/novos', undefined, conta.token()).then(function (r) {
+      lt.buscando = false;
+      // Sem sinal, servidor acordando ou nada novo: não faz nada e tenta de novo no próximo ciclo.
+      if (r.status !== 200 || !Array.isArray(r.dados) || !r.dados.length) return;
+
+      var chegou = [], idsNovos = [];
+      r.dados.forEach(function (l) {
+        if (!l || typeof l.id !== 'number' || !Array.isArray(l.pedidos) || S.vistos.indexOf(l.id) >= 0) return;
+        S.vistos.push(l.id);
+        S.fila.push({ id: l.id, empresa: l.empresa_nome || 'Empresa', modo: 'novo', pedidos: l.pedidos });
+        chegou.push(l); idsNovos.push(l.id);
+      });
+      if (S.vistos.length > 200) S.vistos.splice(0, S.vistos.length - 200);
+
+      if (chegou.length) { avisoChegada(chegou); processarFila(); }
+
+      // Salva ANTES de avisar o servidor "já recebi". Se não der para salvar, desfaz e tenta de novo depois.
+      store.save(JSON.parse(JSON.stringify(S))).then(function () {
+        r.dados.forEach(function (l) {
+          // (um lote já conhecido que reapareceu é porque o aviso anterior falhou: avisa de novo)
+          conta.chamar('POST', '/lotes/' + l.id + '/receber', undefined, conta.token());
+        });
+      }, function () {
+        S.fila = S.fila.filter(function (x) { return idsNovos.indexOf(x.id) < 0; });
+        S.vistos = S.vistos.filter(function (x) { return idsNovos.indexOf(x) < 0; });
+        renderLotes();
+        setStatus('Chegou lote, mas não consegui guardar no aparelho. Tentando de novo.', 'warn');
+      });
+    });
+  }
+
+  // O pedido veio de uma empresa? Então guarda o "entregue" (ou o desfazer) para avisar a empresa.
+  function marcarStatus(o) {
+    if (!o || !o.loteId) return;
+    S.sync = S.sync.filter(function (x) { return !(x.l === o.loteId && x.n === o.loteN); });
+    S.sync.push({ l: o.loteId, n: o.loteN, e: !!o.feito });
+    queueSave();
+    enviarStatus();
+  }
+
+  // Manda para o servidor, um por vez, os "entregue" que ainda não foram avisados.
+  function enviarStatus() {
+    if (lt.enviando || !S.sync.length || !lotesAtivos()) return;
+    var it = S.sync[0];
+    lt.enviando = true;
+    conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', { entregue: !!it.e }, conta.token()).then(function (r) {
+      lt.enviando = false;
+      // 200 = avisou. Erro 4xx (menos 401/408/429) = o servidor não vai aceitar nunca (ex.: lote sumiu): descarta para não travar a fila.
+      var descarta = r.status === 200 || (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429);
+      if (!descarta) return;   // sem sinal ou servidor com problema: fica na fila e tenta no próximo ciclo
+      var k = S.sync.indexOf(it);
+      if (k >= 0) S.sync.splice(k, 1);
+      queueSave();
+      if (S.sync.length) enviarStatus();
+    });
+  }
+
+  // Liga o relógio. Roda a cada 8 s (e na hora que você volta para o app, a internet volta ou o app aparece depois do login).
+  function iniciarLotes() {
+    if (lt.timer) return;
+    function ciclo() {
+      if (document.hidden) return;
+      processarFila();   // rota ficou vazia (ex.: você limpou)? entra o lote que estava esperando
+      buscarLotes();
+      enviarStatus();
+    }
+    lt.timer = setInterval(ciclo, 8000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) ciclo(); });
+    window.addEventListener('online', ciclo);
+    if (window.MutationObserver && appEl) {
+      new MutationObserver(function () { if (!appEl.hidden) ciclo(); }).observe(appEl, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    ciclo();
+  }
+
+
+  /* ----------------------------------------------------------
      10. INÍCIO
      1) Mostra o exemplo na hora (a página nunca fica em branco).
      2) Em seguida carrega o que estava salvo e redesenha.
@@ -1504,6 +1735,7 @@
     ta.value = S.texto;
     renderAll();
     if (store.aviso) setStatus(store.aviso, 'info');
+    iniciarLotes();   // NOVO: começa a receber lotes das empresas
   }, function () {
     // Deu erro ao carregar: NÃO salvamos nada nesta visita, pra não apagar o que já existia.
     ui.pronto = true; ui.semSalvar = true;

@@ -422,3 +422,25 @@ button.avatar { border: 0; padding: 0; cursor: pointer; }
   border: 0; border-radius: 50%; cursor: pointer;
   background: rgba(0, 0, 0, .14); color: var(--accent-ink);
 }
+
+
+/* ============================================================
+   NOVO — Lote que chegou da empresa (aviso no topo das Corridas)
+   e a etiqueta da ordem de entrega no card (1ª, 2ª...)
+   ============================================================ */
+.lotes { display: flex; flex-direction: column; gap: 10px; }
+.lotes:empty { display: none; }
+.lote {
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 16px;
+  background: var(--surface); border: 1.5px solid var(--accent); border-radius: var(--raio); box-shadow: var(--card-sombra);
+}
+.lote .row { display: flex; flex-wrap: wrap; gap: 10px; }
+.lote .row .b1, .lote .row .b2 { flex: 1 1 auto; }
+.lote-prox { flex-direction: row; align-items: center; justify-content: space-between; border: 1px dashed var(--card-borda); }
+.lote-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lote-tx b { font: 700 17px/1.2 var(--f-display); }
+.lote-tx span { color: var(--ink-2); font-size: 15px; }
+.info .ord {
+  display: inline-block; margin-right: 8px; padding: 0 8px; border-radius: 999px; vertical-align: middle;
+  background: var(--accent); color: var(--accent-ink); font: 700 13px/1.6 var(--f-body);
+}

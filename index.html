@@ -30,9 +30,9 @@
   <!-- NOVO: temas (Noite, Dia, Azul). Vem por ÚLTIMO para sobrescrever as cores antigas -->
   <link rel="stylesheet" href="css/tema.css?v=8">
   <!-- NOVO: visual da tela Corridas (topo, cartão do dia, cards). Vem depois do tema.css -->
-  <link rel="stylesheet" href="css/corridas.css?v=8">
+  <link rel="stylesheet" href="css/corridas.css?v=9">
   <!-- NOVO: visual da tela da conta de empresa (js/empresa.js) -->
-  <link rel="stylesheet" href="css/empresa.css?v=9">
+  <link rel="stylesheet" href="css/empresa.css?v=10">
 
   <!-- NOVO: liga o tema escolhido ANTES da tela aparecer (por isso fica aqui no <head>) -->
   <script src="js/tema.js?v=8"></script>
@@ -147,6 +147,9 @@
           <button class="b2" id="mCancel" type="button">Cancelar</button>
         </div>
       </div>
+
+      <!-- NOVO: avisos de lote que chegou da empresa (o app.js desenha aqui; vazio some) -->
+      <div class="lotes" id="lotes" aria-live="polite"></div>
 
       <!-- ROTA ATUAL: título, contagem e a lixeira (limpa a rota) -->
       <div class="rota-h">
@@ -295,9 +298,9 @@
   <script src="js/parser.js?v=8"></script>
   <script src="js/storage.js?v=8"></script>
   <script src="js/icones.js?v=8"></script>
-  <script src="js/empresa.js?v=9"></script>
+  <script src="js/empresa.js?v=10"></script>
   <script src="js/auth.js?v=9"></script>
   <script src="js/menu.js?v=8"></script>
-  <script src="js/app.js?v=8"></script>
+  <script src="js/app.js?v=9"></script>
 </body>
 </html>
