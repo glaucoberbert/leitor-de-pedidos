@@ -42,7 +42,7 @@
 
 /* Card do pedido: o topo leva a posição, o aviso e os botões de ordem */
 .emp-card { border-color: var(--card-borda); box-shadow: var(--card-sombra); border-radius: var(--raio); }
-.emp-meta { padding: 6px 10px 6px 14px; }
+.emp-meta { padding: 6px 10px 6px 14px; flex-wrap: wrap; }
 .emp-meta .chip { margin-left: 0; }
 .emp-ord { margin-left: auto; display: inline-flex; gap: 6px; }
 .emp-mini {
@@ -51,6 +51,20 @@
   font-size: 14px; cursor: pointer;
 }
 .emp-mini:disabled { opacity: .35; cursor: default; }
+
+/* Botão URGENTE: apagado = sem pressa; vermelho com a bolinha numerada (1, 2, 3...) = urgente nessa ordem. */
+.emp-urg {
+  height: 40px; padding: 0 12px; display: inline-flex; align-items: center; gap: 8px;
+  border: 1px solid var(--card-borda); border-radius: 12px; background: var(--surface-2); color: var(--ink);
+  font: 700 14px/1 var(--f-body); cursor: pointer;
+}
+.emp-urg.on { background: #D92D33; border-color: #D92D33; color: #fff; }
+.emp-bola {
+  min-width: 22px; height: 22px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; background: #fff; color: #D92D33; font: 800 13px/1 var(--f-body);
+}
+/* O card urgente ganha uma faixa vermelha na lateral (só na tela da empresa). */
+.emp-card.urg { border-color: #D92D33; box-shadow: inset 4px 0 0 #D92D33, var(--card-sombra); }
 
 /* Botão de enviar fica grudado embaixo da tela, para não precisar rolar até o fim */
 .emp-enviar { position: sticky; bottom: 12px; z-index: 5; }

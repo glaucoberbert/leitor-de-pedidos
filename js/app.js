@@ -361,7 +361,7 @@
     var end = o.addr.trim() || 'Sem endereço';
     return '<button class="bola" type="button" role="checkbox" data-act="feito-sw" aria-checked="' + (o.feito ? 'true' : 'false') + '" aria-label="Entregue">' + icones.svg('check', 20) + '</button>' +
       '<button class="info" type="button" data-act="toggle" aria-expanded="' + (o.aberto ? 'true' : 'false') + '" aria-label="Abrir ou fechar os detalhes deste pedido">' +
-        '<span class="l1">' + (o.ordemN ? '<span class="ord" title="Ordem de entrega definida pela empresa">' + o.ordemN + 'ª</span>' : '') + '<b>' + esc(nome) + '</b>' + (bairro ? '<span class="bai"> · ' + esc(bairro) + '</span>' : '') + '</span>' +
+        '<span class="l1">' + (o.ordemN ? '<span class="ord" title="Urgente: entregue nesta ordem">' + o.ordemN + 'ª</span>' : '') + '<b>' + esc(nome) + '</b>' + (bairro ? '<span class="bai"> · ' + esc(bairro) + '</span>' : '') + '</span>' +
         '<span class="l2">' + esc(end) + '</span>' +
         '<span class="chips">' + chips + '</span>' +
       '</button>';
@@ -375,7 +375,7 @@
   }
 
   function cardHTML(o, i) {
-    return '<article class="card' + (o.feito ? ' done' : '') + (o.aberto ? ' aberto' : '') + '" data-i="' + i + '">' +
+    return '<article class="card' + (o.feito ? ' done' : '') + (o.urgente && !o.feito ? ' urg' : '') + (o.aberto ? ' aberto' : '') + '" data-i="' + i + '">' +
       // Resumo (sempre visível): bolinha + nome · bairro + endereço + chips.
       '<div class="resumo">' + resumoHTML(o) + '</div>' +
       // Corpo (só aparece com o card aberto): todos os campos para editar.
@@ -555,7 +555,7 @@
       if (!semGrupos) {
         var ga = a.o.feito ? 1 : 0, gb = b.o.feito ? 1 : 0;
         if (ga !== gb) return ga - gb;
-        // NOVO: pedidos que vieram de um lote da empresa (têm "seq") ficam na ORDEM DE ENTREGA que a empresa
+        // NOVO: pedidos URGENTES de um lote da empresa (só eles têm "seq") ficam na ORDEM que a empresa
         // definiu, no topo do grupo "faltam entregar". Os demais continuam em ordem alfabética, logo depois.
         if (!ga) {
           var sa = a.o.seq || 0, sb = b.o.seq || 0;
@@ -1543,7 +1543,10 @@
     var troco = typeof pay.trocoPara === 'number' ? pay.trocoPara : null;
     var refri = Array.isArray(p.refri) ? p.refri.map(String) : [];
     var obs = Array.isArray(p.obs) ? p.obs.map(String) : [];
-    var ordem = p.ordem || p.n || 0;
+    // Urgência: só é urgente o pedido que a empresa marcou (urgente = true) e que tem número de ordem.
+    // Lotes antigos (sem esse campo) e pedidos sem marca entram como "sem pressa": você entrega na ordem que quiser.
+    var ordem = p.ordem || 0;
+    var urgente = p.urgente === true && ordem > 0;
     return {
       id: uid(),
       name: String(p.name || ''), bairro: String(p.bairro || ''), addr: String(p.addr || ''),
@@ -1555,8 +1558,8 @@
       feito: false,
       valor: v, valorTxt: fmtNum(v), valorManual: false,
       payTxt: fmtNum(amount), trocoTxt: fmtNum(troco),
-      // marcas do lote: quem mandou, qual é o pedido lá no servidor e a ordem de entrega
-      loteId: item.id, loteN: p.n, seq: item.id * 1000 + ordem, ordemN: ordem,
+      // marcas do lote: quem mandou, qual é o pedido lá no servidor e (só nos urgentes) a ordem de entrega
+      loteId: item.id, loteN: p.n, seq: urgente ? item.id * 1000 + ordem : 0, ordemN: urgente ? ordem : 0, urgente: urgente,
       empresa: item.empresa,
       talher: typeof p.talher === 'boolean' ? p.talher : null
     };

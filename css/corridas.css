@@ -444,3 +444,6 @@ button.avatar { border: 0; padding: 0; cursor: pointer; }
   display: inline-block; margin-right: 8px; padding: 0 8px; border-radius: 999px; vertical-align: middle;
   background: var(--accent); color: var(--accent-ink); font: 700 13px/1.6 var(--f-body);
 }
+/* URGENTE (a empresa marcou): card em vermelho, faixa na lateral e a ordem de entrega (1ª, 2ª...) em bolinha vermelha. */
+#main .card.urg { border-color: #D92D33; box-shadow: inset 4px 0 0 #D92D33, var(--card-sombra); }
+#main .card.urg .info .ord { background: #D92D33; color: #fff; }

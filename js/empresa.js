@@ -5,7 +5,7 @@
    Vê esta tela, onde a empresa:
      1. escolhe para qual motoboy vai mandar ("Meus motoboys");
      2. cola as mensagens do WhatsApp (o MESMO leitor do app, o parser.js);
-     3. confere cada pedido e marca refri, observação, talher e a ordem;
+     3. confere cada pedido e marca refri, observação, talher e a urgência;
      4. toca em "Enviar" e o lote chega no celular do motoboy;
      5. acompanha o que já foi entregue ("Enviados").
 
@@ -186,6 +186,7 @@ var empresaUI = (function () {
       refriTxt: (o.refri || []).join(', '),
       obsTxt: (o.obs || []).join(' · '),
       talher: null,                         // null = não informado | true = com talher | false = sem talher
+      urgOrdem: 0,                          // 0 = sem pressa (o motoboy entrega na ordem que quiser) | 1, 2, 3... = urgente, nessa ordem
       date: o.date || '',
       time: o.time || ''
     };
@@ -199,6 +200,14 @@ var empresaUI = (function () {
     if (p.forma === 'unknown' || p.forma === 'none') r.push('forma de pagamento');
     else if (p.forma !== 'pago' && !lerDinheiro(p.valor)) r.push('valor');
     return r;
+  }
+
+  // Renumera os urgentes sem buracos (1, 2, 3...), mantendo a ordem em que foram marcados.
+  // Roda sempre que um urgente é desmarcado ou um pedido sai da lista.
+  function renumerarUrgentes() {
+    E.pedidos.filter(function (p) { return (p.urgOrdem || 0) > 0; })
+      .sort(function (a, b) { return a.urgOrdem - b.urgOrdem; })
+      .forEach(function (p, k) { p.urgOrdem = k + 1; });
   }
 
   // Monta o pedido no formato que o servidor guarda (os mesmos nomes de campo do app do motoboy).
@@ -219,7 +228,9 @@ var empresaUI = (function () {
       refri: p.refriTxt.split(',').map(function (x) { return x.trim(); }).filter(Boolean),
       obs: p.obsTxt.trim() ? [p.obsTxt.trim()] : [],
       talher: p.talher,
-      ordem: i + 1,               // a posição na lista = a ordem de entrega
+      // Urgência: só quem foi marcado "Urgente" leva ordem (1, 2, 3...). Os outros vão com 0 = sem pressa.
+      urgente: (p.urgOrdem || 0) > 0,
+      ordem: p.urgOrdem || 0,
       date: p.date,
       time: p.time
     };
@@ -284,18 +295,19 @@ var empresaUI = (function () {
   function cardHTML(p, i) {
     var id = 'emp-' + p.uid + '-';
     var ruins = problemas(p);
-    var ultimo = i === E.pedidos.length - 1;
+    var urg = (p.urgOrdem || 0) > 0;   // este pedido foi marcado como urgente?
 
     var formas = [['dinheiro', 'Dinheiro'], ['cartao', 'Cartão'], ['pix', 'Pix'], ['pago', 'Pago']].map(function (f) {
       return '<button class="b2" type="button" data-emp="forma" data-uid="' + p.uid + '" data-v="' + f[0] + '" aria-pressed="' + (p.forma === f[0]) + '">' + f[1] + '</button>';
     }).join('');
 
-    var h = '<article class="card emp-card" data-uid="' + p.uid + '">' +
-      '<div class="meta emp-meta"><span class="idx">' + (i + 1) + 'ª entrega</span>' +
+    var h = '<article class="card emp-card' + (urg ? ' urg' : '') + '" data-uid="' + p.uid + '">' +
+      '<div class="meta emp-meta"><span class="idx">Pedido ' + (i + 1) + '</span>' +
       (ruins.length ? '<span class="chip warn">Conferir: ' + esc(ruins.join(', ')) + '</span>' : '<span class="chip ok">Pronto</span>') +
       '<span class="emp-ord">' +
-        '<button class="emp-mini" type="button" data-emp="sobe" data-uid="' + p.uid + '" aria-label="Subir na ordem"' + (i === 0 ? ' disabled' : '') + '>▲</button>' +
-        '<button class="emp-mini" type="button" data-emp="desce" data-uid="' + p.uid + '" aria-label="Descer na ordem"' + (ultimo ? ' disabled' : '') + '>▼</button>' +
+        // Urgente: toque marca (ganha o próximo número: 1, 2, 3...) e toque de novo desmarca.
+        '<button class="emp-urg' + (urg ? ' on' : '') + '" type="button" data-emp="urg" data-uid="' + p.uid + '" aria-pressed="' + urg + '">' +
+          (urg ? '<span class="emp-bola">' + p.urgOrdem + '</span>' : '') + '<span>Urgente</span></button>' +
         '<button class="emp-mini" type="button" data-emp="tira" data-uid="' + p.uid + '" aria-label="Tirar este pedido">' + icones.svg('fechar', 18) + '</button>' +
       '</span></div>' +
       '<div class="body">' +
@@ -347,7 +359,7 @@ var empresaUI = (function () {
 
     if (n) {
       h += '<div class="rota-h"><div class="rota-tx"><h2 class="rota-t">Pedidos para enviar</h2>' +
-           '<p class="rota-sub">' + n + (n === 1 ? ' pedido' : ' pedidos') + ' · a ordem da lista é a ordem de entrega</p></div>' +
+           '<p class="rota-sub">' + n + (n === 1 ? ' pedido' : ' pedidos') + ' · marque Urgente só nos que têm pressa (1º, 2º, 3º…)</p></div>' +
            '<button class="icon-btn" type="button" data-emp="limpar" aria-label="Limpar a lista">' + icones.svg('lixeira', 22) + '</button></div>' +
            '<section class="list" aria-label="Pedidos">' + E.pedidos.map(cardHTML).join('') + '</section>' +
            '<div class="emp-enviar"><button class="b1" type="button" data-emp="enviar"' + (E.ocupado ? ' disabled' : '') + '>' +
@@ -555,9 +567,11 @@ var empresaUI = (function () {
     }
     else if (i >= 0) {
       var p = E.pedidos[i];
-      if (a === 'sobe' && i > 0) { E.pedidos.splice(i, 1); E.pedidos.splice(i - 1, 0, p); }
-      else if (a === 'desce' && i < E.pedidos.length - 1) { E.pedidos.splice(i, 1); E.pedidos.splice(i + 1, 0, p); }
-      else if (a === 'tira') E.pedidos.splice(i, 1);
+      if (a === 'urg') {
+        if ((p.urgOrdem || 0) > 0) { p.urgOrdem = 0; renumerarUrgentes(); }          // desmarca e fecha o buraco na numeração
+        else p.urgOrdem = E.pedidos.filter(function (x) { return (x.urgOrdem || 0) > 0; }).length + 1;   // vai para o fim da fila de urgentes
+      }
+      else if (a === 'tira') { E.pedidos.splice(i, 1); renumerarUrgentes(); }
       else if (a === 'forma') {
         p.forma = b.getAttribute('data-v');
         if (p.forma !== 'dinheiro') p.troco = '';   // troco só existe em dinheiro
