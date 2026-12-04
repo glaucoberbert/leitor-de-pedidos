@@ -1,0 +1,14 @@
+{
+  "name": "motogiro-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Casca Android (Capacitor) do MotoGiro: abre o site e recebe avisos pelo Firebase.",
+  "dependencies": {
+    "@capacitor/android": "latest",
+    "@capacitor/core": "latest",
+    "@capacitor/push-notifications": "latest"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "latest"
+  }
+}

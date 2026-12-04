@@ -1,0 +1,74 @@
+# Gera o APK do MotoGiro no GitHub (de graça) e publica um link fixo para baixar.
+# Como rodar: aba Actions › "Gerar APK do MotoGiro" › Run workflow.
+name: Gerar APK do MotoGiro
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "android-app/**"
+      - ".github/workflows/apk.yml"
+
+permissions:
+  contents: write   # precisa para publicar o APK em "Releases"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Conferir o segredo do Firebase
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::Falta o segredo GOOGLE_SERVICES_JSON (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android-app/google-services.json
+          python3 -c "import json; d=json.load(open('android-app/google-services.json')); print('Firebase projeto:', d['project_info']['project_id']); print('pacote:', [c['client_info']['android_client_info']['package_name'] for c in d['client']])"
+
+      - name: Instalar o Capacitor
+        working-directory: android-app
+        run: npm install
+
+      - name: Criar o projeto Android
+        working-directory: android-app
+        run: |
+          npx cap add android
+          ./preparar-android.sh
+
+      - name: Aceitar licenças do Android SDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Compilar o APK
+        working-directory: android-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Guardar o APK (aba do próprio Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotoGiro-APK
+          path: android-app/android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publicar link fixo de download
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk MotoGiro.apk
+          gh release delete apk-ultimo --yes --cleanup-tag || true
+          gh release create apk-ultimo MotoGiro.apk --title "MotoGiro (APK Android)" \
+            --notes "APK gerado automaticamente. Baixe MotoGiro.apk e instale no celular."

@@ -1,0 +1,12 @@
+{
+  "appId": "br.com.motogiro.app",
+  "appName": "MotoGiro",
+  "webDir": "www",
+  "server": {
+    "url": "https://glaucoberbert.github.io/leitor-de-pedidos/",
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0F1217"
+  }
+}

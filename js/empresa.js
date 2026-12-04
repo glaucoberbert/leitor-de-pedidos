@@ -260,7 +260,9 @@ var empresaUI = (function () {
     if (A.estado === 'sem-suporte') {
       h += '<p class="hint">Este navegador não recebe avisos. Abra o MotoGiro pelo Chrome do Android.</p>';
     } else if (A.estado === 'bloqueado') {
-      h += '<p class="hint">Os avisos estão bloqueados neste celular. No Chrome: ⋮ › Configurações › Configurações do site › Notificações, permita este site e volte aqui.</p>' +
+      h += '<p class="hint">' + (nativo()
+             ? 'Os avisos estão bloqueados neste celular. Nos Ajustes do Android: Apps › MotoGiro › Notificações, permita e volte aqui.'
+             : 'Os avisos estão bloqueados neste celular. No Chrome: ⋮ › Configurações › Configurações do site › Notificações, permita este site e volte aqui.') + '</p>' +
            '<button class="b2" type="button" data-emp="avisos-ver"' + off + '>Já permiti, tentar de novo</button>';
     } else if (A.estado === 'ligado') {
       h += '<p class="hint">✓ Avisos ativos neste celular: você é avisado a cada entrega e quando o motoboy está voltando, mesmo com o app fechado.</p>' +
@@ -590,6 +592,143 @@ var empresaUI = (function () {
        5) entregamos a inscrição ao servidor, que passa a avisar este celular.
      ------------------------------------------------------------ */
 
+  // ---- AVISOS DO APP ANDROID (APK) ----
+  // Dentro do app, o aviso vem pelo Firebase (FCM) e o Android mostra com o som do canal.
+  // O navegador não usa nada disso: tudo abaixo só roda quando nativo() é verdadeiro.
+
+  // Estamos dentro do app Android do MotoGiro (e não no Chrome)?
+  function nativo() {
+    var C = window.Capacitor;
+    return !!(C && typeof C.isNativePlatform === 'function' && C.isNativePlatform());
+  }
+
+  // O "plugin" de avisos que vem dentro do app.
+  function PN() {
+    var C = window.Capacitor;
+    return (C.Plugins && C.Plugins.PushNotifications) || C.registerPlugin('PushNotifications');
+  }
+
+  // Os dois canais, cada um com o seu som (arquivos motogiro_*.ogg dentro do app).
+  // Os ids PRECISAM ser iguais aos do servidor (push.py, CANAIS). O som de um canal não muda depois de criado:
+  // para trocar o som no futuro, crie um id novo (entrega_v2) nos dois lugares.
+  function criarCanais() {
+    var p = PN();
+    return Promise.all([
+      p.createChannel({ id: 'entrega_v1', name: 'Pedido entregue', description: 'Aviso a cada entrega feita',
+                        sound: 'motogiro_entrega', importance: 5, visibility: 1, vibration: true }),
+      p.createChannel({ id: 'voltando_v1', name: 'Motoboy voltando', description: 'Aviso quando o motoboy terminou e está voltando',
+                        sound: 'motogiro_voltando', importance: 5, visibility: 1, vibration: true })
+    ]);
+  }
+
+  var nat = { ouvintes: false, espera: null };   // ouvintes ligados? / quem está esperando o token chegar
+
+  // Quando o app está ABERTO o Android não mostra a notificação sozinho: tocamos o som certo daqui.
+  function somComAppAberto(n) {
+    try {
+      var canal = n && n.data && n.data.canal === 'voltando' ? 'voltando' : 'entrega';
+      var a = new Audio('sons/motogiro_' + canal + '.mp3');
+      var r = a.play();
+      if (r && r.catch) r.catch(function () {});
+    } catch (e) { /* sem som, sem problema */ }
+  }
+
+  function ligarOuvintesNativos() {
+    if (nat.ouvintes) return;
+    nat.ouvintes = true;
+    var p = PN();
+    p.addListener('registration', function (t) {
+      if (nat.espera) nat.espera.ok(t.value);
+      try { localStorage.setItem('motogiro:fcm', t.value); } catch (e) { /* ok */ }
+    });
+    p.addListener('registrationError', function (er) {
+      if (nat.espera) nat.espera.erro(new Error('O Android não liberou o aviso: ' + ((er && er.error) || 'erro desconhecido')));
+    });
+    p.addListener('pushNotificationReceived', somComAppAberto);
+  }
+
+  // Pede o "endereço" deste celular ao Firebase (o token) e espera ele chegar.
+  function obterToken() {
+    ligarOuvintesNativos();
+    return new Promise(function (ok, erro) {
+      var t = setTimeout(function () {
+        nat.espera = null;
+        erro(new Error('O Android demorou para responder. Confira a internet e tente de novo.'));
+      }, 20000);
+      nat.espera = {
+        ok: function (v) { clearTimeout(t); nat.espera = null; ok(v); },
+        erro: function (er) { clearTimeout(t); nat.espera = null; erro(er); }
+      };
+      PN().register();
+    });
+  }
+
+  // Entrega o token ao nosso servidor (é por ele que o servidor sabe para onde mandar o aviso).
+  function enviarToken(tok) {
+    return api('POST', '/push/fcm/inscrever', { token: tok }).then(function (r) {
+      if (r.status !== 200) throw new Error(textoDoErro(r, 'O servidor não guardou o aviso deste celular.'));
+      try { localStorage.removeItem('motogiro:fcm-off'); } catch (e) { /* ok */ }
+    });
+  }
+
+  // Ao abrir a tela, dentro do app.
+  function verificarNativo() {
+    var A = E.avisos;
+    A.msg = '';
+    var desligouAntes = false;
+    try { desligouAntes = localStorage.getItem('motogiro:fcm-off') === '1'; } catch (e) { /* ok */ }
+    PN().checkPermissions().then(function (p) {
+      if (p.receive === 'denied') { A.estado = 'bloqueado'; return; }
+      if (p.receive !== 'granted' || desligouAntes) { A.estado = 'desligado'; return; }
+      // Já permitido: recria os canais (se já existem, não muda nada) e RENOVA o token no servidor.
+      return criarCanais().then(obterToken).then(enviarToken).then(function () { A.estado = 'ligado'; });
+    }).catch(function () {
+      A.estado = 'desligado';
+    }).then(function () {
+      if (E.iniciado) desenhar();
+    });
+  }
+
+  // Botão "Ativar avisos", dentro do app.
+  function ligarNativo() {
+    var A = E.avisos;
+    if (A.ocupado) return;
+    A.ocupado = true; A.msg = ''; desenhar();
+    PN().requestPermissions().then(function (p) {
+      if (p.receive === 'denied') { A.estado = 'bloqueado'; throw new Error('As notificações foram bloqueadas.'); }
+      if (p.receive !== 'granted') throw new Error('Sem a permissão não dá para avisar. Toque em Ativar avisos e escolha Permitir.');
+      return criarCanais();
+    }).then(obterToken).then(enviarToken).then(function () {
+      A.estado = 'ligado'; A.ok = true;
+      A.msg = 'Avisos ativados! Toque em “Enviar aviso de teste” para conferir.';
+    }).catch(function (e) {
+      A.ok = false;
+      A.msg = (e && e.message) ? e.message : 'Não consegui ativar os avisos.';
+    }).then(function () {
+      A.ocupado = false;
+      if (E.iniciado) desenhar();
+    });
+  }
+
+  // Botão "Desativar", dentro do app: tira o token do servidor e lembra que o usuário quis desligar.
+  function desligarNativo() {
+    var A = E.avisos;
+    if (A.ocupado) return;
+    A.ocupado = true; A.msg = ''; desenhar();
+    var tok = '';
+    try { tok = localStorage.getItem('motogiro:fcm') || ''; } catch (e) { /* ok */ }
+    var tira = tok ? api('POST', '/push/fcm/desinscrever', { token: tok }) : Promise.resolve();
+    tira.then(function () {
+      try { localStorage.setItem('motogiro:fcm-off', '1'); localStorage.removeItem('motogiro:fcm'); } catch (e) { /* ok */ }
+      A.estado = 'desligado'; A.ok = true; A.msg = 'Avisos desativados neste celular.';
+    }).catch(function () {
+      A.ok = false; A.msg = 'Não consegui desativar agora. Tente de novo.';
+    }).then(function () {
+      A.ocupado = false;
+      if (E.iniciado) desenhar();
+    });
+  }
+
   // Este navegador sabe receber avisos? (Chrome do Android sabe.)
   function suportaAvisos() {
     return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
@@ -618,6 +757,7 @@ var empresaUI = (function () {
   function verificarAvisos() {
     var A = E.avisos;
     A.msg = '';
+    if (nativo()) return verificarNativo();   // dentro do app Android é outro caminho
     if (!suportaAvisos()) { A.estado = 'sem-suporte'; desenhar(); return; }
     if (Notification.permission === 'denied') { A.estado = 'bloqueado'; desenhar(); return; }
     if (Notification.permission !== 'granted') { A.estado = 'desligado'; desenhar(); return; }
@@ -638,6 +778,7 @@ var empresaUI = (function () {
   function ligarAvisos() {
     var A = E.avisos;
     if (A.ocupado) return;
+    if (nativo()) return ligarNativo();
     if (!suportaAvisos()) { A.estado = 'sem-suporte'; desenhar(); return; }
 
     // IMPORTANTE: o pedido de permissão precisa sair AQUI, direto do toque, senão o Chrome ignora.
@@ -675,6 +816,7 @@ var empresaUI = (function () {
   function desligarAvisos() {
     var A = E.avisos;
     if (A.ocupado) return;
+    if (nativo()) return desligarNativo();
     A.ocupado = true; A.msg = ''; desenhar();
     navigator.serviceWorker.getRegistration('sw.js').then(function (reg) {
       return reg ? reg.pushManager.getSubscription() : null;
