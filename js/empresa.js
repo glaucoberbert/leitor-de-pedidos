@@ -702,7 +702,10 @@ var empresaUI = (function () {
         A.msg = 'Aviso de teste enviado. Ele deve aparecer em instantes (feche o app para ver como será).';
       } else if (r.status === 200) {
         A.ok = false;
-        A.msg = 'O servidor não conseguiu entregar o aviso' + (r.dados && r.dados.removidos ? ' (este celular estava inscrito de forma antiga: toque em Desativar e Ativar de novo).' : '. Tente de novo em instantes.');
+        // Se o servidor informou o motivo da falha, mostra na tela (ajuda a achar o problema sem abrir os logs).
+        var motivo = r.dados && r.dados.erro ? ' Motivo: ' + r.dados.erro : '';
+        A.msg = 'O servidor não conseguiu entregar o aviso' +
+          (r.dados && r.dados.removidos ? ' (este celular estava inscrito de forma antiga: toque em Desativar e Ativar de novo).' : '.' + (motivo || ' Tente de novo em instantes.'));
       } else {
         A.ok = false;
         A.msg = textoDoErro(r, 'Não consegui enviar o teste.');
