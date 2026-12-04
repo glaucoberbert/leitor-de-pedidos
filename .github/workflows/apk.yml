@@ -47,7 +47,7 @@ jobs:
         working-directory: android-app
         run: |
           npx cap add android
-          ./preparar-android.sh
+          bash preparar-android.sh
 
       - name: Aceitar licenças do Android SDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
