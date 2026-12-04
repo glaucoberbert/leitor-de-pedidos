@@ -53,7 +53,10 @@ var empresaUI = (function () {
       emailBusca: '',     // e-mail digitado na caixinha
       achado: null,       // motoboy encontrado pela busca: { motoboy_id, nome }
       texto: '',          // texto colado na caixa grande
-      ocupado: false      // esperando o servidor responder o envio?
+      ocupado: false,     // esperando o servidor responder o envio?
+      // NOVO: avisos no celular (notificação com o app fechado).
+      //   estado: 'checando' | 'desligado' | 'ligado' | 'bloqueado' (o Android negou) | 'sem-suporte'
+      avisos: { estado: 'checando', ocupado: false, msg: '', ok: false }
     };
   }
 
@@ -82,6 +85,13 @@ var empresaUI = (function () {
   // 42.5 -> "42,5" (para mostrar dentro do campo). Vazio/nulo -> "".
   function fmtNum(n) {
     return n == null || n === '' ? '' : String(n).replace('.', ',');
+  }
+
+  // 750 (centavos) -> "R$ 7,50". Usa só números inteiros até o último momento.
+  function reais(centavos) {
+    var c = Math.round(centavos || 0);
+    var r = Math.floor(c / 100), cc = c % 100;
+    return 'R$ ' + r + ',' + (cc < 10 ? '0' : '') + cc;
   }
 
   // "2026-11-29T15:30:00Z" -> "29/11 12:30" (na hora do celular).
@@ -241,6 +251,33 @@ var empresaUI = (function () {
      5. DESENHO DA TELA
      ------------------------------------------------------------ */
 
+  // NOVO: bloco "Avisos no celular". Mostra o estado e os botões certos para cada estado.
+  function avisosHTML() {
+    var A = E.avisos;
+    var off = A.ocupado ? ' disabled' : '';
+    var h = '<section class="emp-bloco" aria-labelledby="emp-t-av"><h2 id="emp-t-av">Avisos no celular</h2>';
+
+    if (A.estado === 'sem-suporte') {
+      h += '<p class="hint">Este navegador não recebe avisos. Abra o MotoGiro pelo Chrome do Android.</p>';
+    } else if (A.estado === 'bloqueado') {
+      h += '<p class="hint">Os avisos estão bloqueados neste celular. No Chrome: ⋮ › Configurações › Configurações do site › Notificações, permita este site e volte aqui.</p>' +
+           '<button class="b2" type="button" data-emp="avisos-ver"' + off + '>Já permiti, tentar de novo</button>';
+    } else if (A.estado === 'ligado') {
+      h += '<p class="hint">✓ Avisos ativos neste celular: você é avisado a cada entrega e quando o motoboy está voltando, mesmo com o app fechado.</p>' +
+           '<div class="row"><button class="b2" type="button" data-emp="avisos-teste"' + off + '>' + (A.ocupado ? 'Aguarde…' : 'Enviar aviso de teste') + '</button>' +
+           '<button class="b2" type="button" data-emp="avisos-desligar"' + off + '>Desativar</button></div>';
+    } else if (A.estado === 'checando') {
+      h += '<p class="hint">Verificando os avisos…</p>';
+    } else {   // 'desligado'
+      h += '<p class="hint">Receba um aviso a cada entrega feita e quando o motoboy estiver voltando, mesmo com o app fechado.</p>' +
+           '<button class="b1" type="button" data-emp="avisos-ligar"' + off + '>' + (A.ocupado ? 'Ativando…' : 'Ativar avisos') + '</button>';
+    }
+
+    // Resultado da última ação (verde = deu certo, laranja = deu problema).
+    if (A.msg) h += '<p class="notice ' + (A.ok ? 'ok' : 'warn') + '" role="status">' + esc(A.msg) + '</p>';
+    return h + '</section>';
+  }
+
   // Bloco "Enviar para": os motoboys cadastrados + a caixinha de adicionar.
   function motoboysHTML() {
     var h = '<section class="emp-bloco" aria-labelledby="emp-t-mb"><h2 id="emp-t-mb">Enviar para</h2>';
@@ -354,6 +391,7 @@ var empresaUI = (function () {
         '<button class="b2 emp-sair" type="button" data-c="sair">' + icones.svg('sair', 20) + '<span>Sair</span></button>' +
       '</header>' +
       '<div class="notice warn" id="emp-msg" hidden></div>' +
+      avisosHTML() +      // NOVO: botão para ligar os avisos no celular
       motoboysHTML() +
       colarHTML();
 
@@ -395,13 +433,17 @@ var empresaUI = (function () {
       var feitos = l.pedidos.filter(function (p) { return p.entregue; }).length;
       var faltam = total - feitos;
       var estado = faltam === 0 ? 'Tudo entregue' : (l.recebido_em ? 'Faltam ' + faltam : 'Aguardando o motoboy abrir o app');
+      // NOVO: gorjetas que o motoboy anotou neste lote (vêm em centavos; 300 = R$ 3,00).
+      var gorLote = l.pedidos.reduce(function (a, p) { return a + (p.gorjeta_centavos || 0); }, 0);
+      if (gorLote > 0) estado += ' · gorjetas ' + reais(gorLote);
       return '<div class="emp-lote">' +
         '<div class="emp-lote-h"><b>' + esc(quando(l.criado_em)) + ' · ' + esc(l.motoboy_nome) + '</b>' +
         '<span class="chip ' + (faltam === 0 ? 'ok' : 'warn') + '">' + feitos + ' de ' + total + '</span></div>' +
         '<p class="hint">' + esc(estado) + '</p>' +
         '<ul class="emp-lote-ped">' + l.pedidos.map(function (p) {
           return '<li class="' + (p.entregue ? 'feito' : '') + '"><span aria-hidden="true">' + (p.entregue ? '✓' : '○') + '</span> ' +
-                 esc(p.name || 'sem nome') + '</li>';
+                 esc(p.name || 'sem nome') +
+                 (p.gorjeta_centavos > 0 ? ' <small>+ gorjeta ' + reais(p.gorjeta_centavos) + '</small>' : '') + '</li>';
         }).join('') + '</ul></div>';
     }).join('');
   }
@@ -541,6 +583,138 @@ var empresaUI = (function () {
 
 
   /* ------------------------------------------------------------
+     6b. AVISOS NO CELULAR (notificação push, funciona com o app fechado)
+     Passo a passo de ligar:
+       1) o Android pergunta "permitir notificações?"  2) registramos o sw.js (o "plantão")
+       3) pedimos a chave pública ao servidor          4) o celular gera a inscrição
+       5) entregamos a inscrição ao servidor, que passa a avisar este celular.
+     ------------------------------------------------------------ */
+
+  // Este navegador sabe receber avisos? (Chrome do Android sabe.)
+  function suportaAvisos() {
+    return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+  }
+
+  // A chave pública do servidor vem em texto; o navegador quer em bytes.
+  function chaveParaBytes(b64) {
+    var pad = new Array((4 - b64.length % 4) % 4 + 1).join('=');
+    var bin = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  // Registra o sw.js (se já estava registrado, não faz nada) e espera ele ficar pronto.
+  function registrarSW() {
+    return navigator.serviceWorker.register('sw.js').then(function () { return navigator.serviceWorker.ready; });
+  }
+
+  // Entrega ao servidor a inscrição deste celular (o servidor guarda para mandar os avisos).
+  function enviarInscricao(sub) {
+    return api('POST', '/push/inscrever', sub.toJSON());
+  }
+
+  // Ao abrir a tela: descobre em que estado os avisos estão neste celular.
+  function verificarAvisos() {
+    var A = E.avisos;
+    A.msg = '';
+    if (!suportaAvisos()) { A.estado = 'sem-suporte'; desenhar(); return; }
+    if (Notification.permission === 'denied') { A.estado = 'bloqueado'; desenhar(); return; }
+    if (Notification.permission !== 'granted') { A.estado = 'desligado'; desenhar(); return; }
+
+    // Já permitido: vê se existe inscrição e RENOVA ela no servidor (cobre troca de conta ou endereço novo).
+    registrarSW().then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      if (!sub) { A.estado = 'desligado'; return; }
+      A.estado = 'ligado';
+      return enviarInscricao(sub);
+    }).catch(function () {
+      A.estado = 'desligado';
+    }).then(function () {
+      if (E.iniciado) desenhar();   // se a tela já foi fechada (saiu da conta), não redesenha
+    });
+  }
+
+  // Botão "Ativar avisos".
+  function ligarAvisos() {
+    var A = E.avisos;
+    if (A.ocupado) return;
+    if (!suportaAvisos()) { A.estado = 'sem-suporte'; desenhar(); return; }
+
+    // IMPORTANTE: o pedido de permissão precisa sair AQUI, direto do toque, senão o Chrome ignora.
+    var pedido = Notification.requestPermission();
+    A.ocupado = true; A.msg = ''; desenhar();
+
+    Promise.resolve(pedido).then(function (perm) {
+      if (perm === 'denied') { A.estado = 'bloqueado'; throw new Error('As notificações foram bloqueadas.'); }
+      if (perm !== 'granted') throw new Error('Sem a permissão não dá para avisar. Toque em Ativar avisos e escolha Permitir.');
+      return registrarSW();
+    }).then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (sub) {
+        if (sub) return sub;   // este celular já tinha inscrição: reaproveita
+        return api('GET', '/push/chave').then(function (r) {
+          if (r.status !== 200 || !r.dados || !r.dados.chave) throw new Error(textoDoErro(r, 'Não consegui a chave de avisos do servidor.'));
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveParaBytes(r.dados.chave) });
+        });
+      });
+    }).then(function (sub) {
+      return enviarInscricao(sub).then(function (r) {
+        if (r.status !== 200) throw new Error(textoDoErro(r, 'O servidor não guardou a inscrição.'));
+        A.estado = 'ligado'; A.ok = true;
+        A.msg = 'Avisos ativados! Toque em “Enviar aviso de teste” para conferir.';
+      });
+    }).catch(function (e) {
+      A.ok = false;
+      A.msg = (e && e.message) ? e.message : 'Não consegui ativar os avisos.';
+    }).then(function () {
+      A.ocupado = false;
+      if (E.iniciado) desenhar();
+    });
+  }
+
+  // Botão "Desativar": avisa o servidor e cancela a inscrição deste celular.
+  function desligarAvisos() {
+    var A = E.avisos;
+    if (A.ocupado) return;
+    A.ocupado = true; A.msg = ''; desenhar();
+    navigator.serviceWorker.getRegistration('sw.js').then(function (reg) {
+      return reg ? reg.pushManager.getSubscription() : null;
+    }).then(function (sub) {
+      if (!sub) return;
+      return api('POST', '/push/desinscrever', { endpoint: sub.endpoint }).then(function () { return sub.unsubscribe(); });
+    }).then(function () {
+      A.estado = 'desligado'; A.ok = true; A.msg = 'Avisos desativados neste celular.';
+    }).catch(function () {
+      A.ok = false; A.msg = 'Não consegui desativar agora. Tente de novo.';
+    }).then(function () {
+      A.ocupado = false;
+      if (E.iniciado) desenhar();
+    });
+  }
+
+  // Botão "Enviar aviso de teste": o servidor manda um aviso de verdade para este celular.
+  function testarAvisos() {
+    var A = E.avisos;
+    if (A.ocupado) return;
+    A.ocupado = true; A.msg = ''; desenhar();
+    api('POST', '/push/teste').then(function (r) {
+      if (r.status === 200 && r.dados && r.dados.enviados > 0) {
+        A.ok = true;
+        A.msg = 'Aviso de teste enviado. Ele deve aparecer em instantes (feche o app para ver como será).';
+      } else if (r.status === 200) {
+        A.ok = false;
+        A.msg = 'O servidor não conseguiu entregar o aviso' + (r.dados && r.dados.removidos ? ' (este celular estava inscrito de forma antiga: toque em Desativar e Ativar de novo).' : '. Tente de novo em instantes.');
+      } else {
+        A.ok = false;
+        A.msg = textoDoErro(r, 'Não consegui enviar o teste.');
+      }
+    }).then(function () {
+      A.ocupado = false;
+      if (E.iniciado) desenhar();
+    });
+  }
+
+
+  /* ------------------------------------------------------------
      7. EVENTOS (um ouvinte só para a tela inteira)
      ------------------------------------------------------------ */
 
@@ -562,6 +736,10 @@ var empresaUI = (function () {
     else if (a === 'manual') manual();
     else if (a === 'atualizar') carregarEnviados();
     else if (a === 'enviar') enviar();
+    else if (a === 'avisos-ligar') ligarAvisos();         // NOVO: avisos no celular
+    else if (a === 'avisos-desligar') desligarAvisos();
+    else if (a === 'avisos-teste') testarAvisos();
+    else if (a === 'avisos-ver') verificarAvisos();
     else if (a === 'limpar') {
       if (window.confirm('Tirar todos os pedidos da lista?')) { E.pedidos = []; limparRascunho(); desenhar(); }
     }
@@ -612,6 +790,7 @@ var empresaUI = (function () {
     desenhar();
     carregarMotoboys();
     carregarEnviados();
+    verificarAvisos();   // NOVO: descobre se os avisos já estão ligados neste celular
     // A cada 15 segundos atualiza "Enviados" (só se a tela estiver à vista).
     clearInterval(timerEnviados);
     timerEnviados = setInterval(function () { if (!document.hidden) carregarEnviados(); }, 15000);

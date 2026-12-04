@@ -83,7 +83,7 @@
     turno: null,
     // NOVO: lotes que uma EMPRESA mandou para este motoboy (veja a seção "LOTES DA EMPRESA").
     fila: [],    // lotes recebidos que ainda não entraram na rota: { id, empresa, modo: 'novo' | 'proxima', pedidos: [...] }
-    sync: [],    // "entregue" que ainda não foi avisado ao servidor: { l: id do lote, n: nº do pedido, e: true/false }
+    sync: [],    // "entregue" que ainda não foi avisado ao servidor: { l: id do lote, n: nº do pedido, e: true/false, v: valor em centavos, g: gorjeta em centavos }
     vistos: []   // números dos lotes já recebidos (para um lote nunca entrar duas vezes)
   };
 
@@ -117,6 +117,8 @@
     });
   }
   function r2(n) { return Math.round(n * 100) / 100; }
+  // NOVO: 7.5 -> 750 (reais para centavos inteiros, para falar com o servidor sem erro de vírgula).
+  function centavos(n) { return Math.max(0, Math.round((n || 0) * 100)); }
 
   // 96 -> "R$96"  |  28.56 -> "R$28,56"
   function money(n) {
@@ -356,6 +358,8 @@
     if (o.talher === true) chips += chipHTML('check', 'Com talher', 'w');
     else if (o.talher === false) chips += chipHTML('fechar', 'Sem talher', '');
     if (pending(o) && !o.feito && !pc.warn) chips += chipHTML('alerta', 'Conferir', 'w2');   // pendência que não é o pagamento
+    // NOVO: gorjeta anotada neste pedido (só aparece quando tem valor).
+    if ((o.gorjeta || 0) > 0) chips += chipHTML('dinheiro', 'Gorjeta ' + moneyBR(o.gorjeta), '');
 
     var nome = o.name.trim() || 'Sem nome', bairro = o.bairro.trim();
     var end = o.addr.trim() || 'Sem endereço';
@@ -385,6 +389,11 @@
         '<div class="f"><div class="f-head"><span class="lab">Valor da entrega (R$)</span>' +
           '<button class="b2 ent" type="button" data-act="feito" aria-pressed="' + (o.feito ? 'true' : 'false') + '">' + feitoLabel(o) + '</button></div>' +
           '<input class="in sm" data-f="valorTxt" inputmode="decimal" aria-label="Valor da entrega" value="' + esc(o.valorTxt) + '" autocomplete="off"></div>' +
+
+        // NOVO: Gorjeta. Fica separada do valor da entrega (o valor continua 7, a gorjeta é anotada à parte).
+        // Vai para o relatório e, se o pedido veio de uma empresa, para a tela da empresa também.
+        '<div class="f"><div class="f-head"><span class="lab">Gorjeta (R$)</span></div>' +
+          '<input class="in sm" data-f="gorjetaTxt" inputmode="decimal" aria-label="Gorjeta" placeholder="0" value="' + esc(o.gorjetaTxt || '') + '" autocomplete="off"></div>' +
 
         // Nome e bairro
         '<div class="f"><div class="f-head"><span class="lab">Nome e bairro</span>' +
@@ -595,10 +604,10 @@
      ---------------------------------------------------------- */
 
   function totais(t) {
-    var n = 0, g = 0, din = 0, car = 0, pix = 0;
+    var n = 0, g = 0, din = 0, car = 0, pix = 0, gor = 0;
     t.rotas.forEach(function (r) {
       r.entregas.forEach(function (d) {
-        n++; g += d.valor || 0;
+        n++; g += d.valor || 0; gor += d.gorjeta || 0;   // NOVO: soma as gorjetas
         var p = d.pay || {};
         if (p.amount != null) {
           if (p.kind === 'dinheiro') din += p.amount;
@@ -611,7 +620,8 @@
     // Se um serviço não bateu o mínimo garantido, o que falta é o "comp" (soma dos complementos);
     // total = g + comp é o valor final que vale no relatório.
     var comp = agrupar(t).reduce(function (a, gr) { return a + complementoDoGrupo(gr); }, 0);
-    return { n: n, g: r2(g), comp: r2(comp), total: r2(g + comp), din: r2(din), car: r2(car), pix: r2(pix) };
+    // gor = gorjetas. A gorjeta entra no total: o dinheiro dela você entrega à empresa e ela devolve depois.
+    return { n: n, g: r2(g), gor: r2(gor), comp: r2(comp), total: r2(g + comp + gor), din: r2(din), car: r2(car), pix: r2(pix) };
   }
 
   // NOVO — O CARTÃO DO DIA (o grande, no topo da tela Corridas).
@@ -668,8 +678,9 @@
     el.innerHTML = '<div class="dia">' +
       '<button class="dia-seta' + (ui.diaAberto ? ' on' : '') + '" type="button" data-t="detalhes" aria-expanded="' + (ui.diaAberto ? 'true' : 'false') + '" aria-label="Ver as rotas do dia e fechar as entregas">' + icones.svg('baixo', 22) + '</button>' +
       '<span class="dia-l">' + quando + '</span>' +
-      '<b class="dia-valor">' + esc(moneyBR(tt.g)) + '</b>' +
-      '<span class="dia-s">' + plural(tt.n, 'corrida', 'corridas') + ' · ' + plural(t.rotas.length, 'rota', 'rotas') + '</span>' +
+      // NOVO: o número grande é o que você ganhou no dia = entregas + gorjetas.
+      '<b class="dia-valor">' + esc(moneyBR(r2(tt.g + tt.gor))) + '</b>' +
+      '<span class="dia-s">' + plural(tt.n, 'corrida', 'corridas') + ' · ' + plural(t.rotas.length, 'rota', 'rotas') + (tt.gor > 0 ? ' · gorjetas ' + moneyBR(tt.gor) : '') + '</span>' +
       barra + detalhes + '</div>';
   }
 
@@ -723,6 +734,7 @@
           bairro: o.bairro || '',
           addr: o.addr || '',
           valor: o.valor || 0,
+          gorjeta: o.gorjeta || 0,    // NOVO: a gorjeta vai junto para o relatório do dia
           servicoId: sv.id,
           pay: { kind: o.pay.kind, amount: o.pay.amount }
         };
@@ -898,9 +910,12 @@
       if (s) s.textContent = plural(g.entregas.length, 'entrega', 'entregas') + ' · ' + money(somaValor(g.entregas));
       var mn = $('mind-' + g.id); if (mn) mn.textContent = minimoNota(g);
     });
-    var tm = $('tot-m');
-    tm.textContent = tt.comp ? 'Inclui ' + money(tt.comp) + ' de complemento do mínimo garantido.' : '';
-    tm.hidden = !tt.comp;
+    // Frase embaixo do total: o que está somado além do valor das entregas (complemento do mínimo e/ou gorjetas).
+    var tm = $('tot-m'), extra = [];
+    if (tt.comp) extra.push(money(tt.comp) + ' de complemento do mínimo garantido');
+    if (tt.gor) extra.push(money(tt.gor) + ' de gorjetas');
+    tm.textContent = extra.length ? 'Inclui ' + extra.join(' e ') + '.' : '';
+    tm.hidden = !extra.length;
     $('tot-n').textContent = plural(tt.n, 'entrega', 'entregas');
     $('tot-g').textContent = money(tt.total) || 'R$0';
     var sd = saldoInfo(t, tt), sEl = $('saldo');
@@ -912,12 +927,12 @@
     var t = S.turno, tt = totais(t), L = ['📋 RELATÓRIO DE ENTREGAS — ' + dataDoTurno(t), ''];
     agrupar(t).forEach(function (g) {
       L.push(g.nome + ' — ' + plural(g.entregas.length, 'entrega', 'entregas') + ' (' + money(somaValor(g.entregas)) + ')');
-      g.entregas.forEach(function (d) { L.push('• ' + d.name + ' — ' + money(d.valor || 0)); });
+      g.entregas.forEach(function (d) { L.push('• ' + d.name + ' — ' + money(d.valor || 0) + (d.gorjeta > 0 ? ' + gorjeta ' + money(d.gorjeta) : '')); });
       var cg = complementoDoGrupo(g);
       if (cg > 0) L.push('Complemento do mínimo garantido (' + money(minimoDoGrupo(g)) + '): +' + money(cg));
       L.push('');
     });
-    L.push('Total: ' + plural(tt.n, 'entrega', 'entregas') + ' · ' + money(tt.total));
+    L.push('Total: ' + plural(tt.n, 'entrega', 'entregas') + ' · ' + money(tt.total) + (tt.gor > 0 ? ' (inclui gorjetas ' + money(tt.gor) + ')' : ''));
     if (t.adiantamento) L.push('Adiantamento: ' + money(t.adiantamento));
     L.push(saldoInfo(t, tt).txt);
     L.push(clientesTxt(tt));
@@ -1161,6 +1176,7 @@
     }
     else if (f === 'obsText') { var ob = $('obsc-' + i); if (ob) ob.hidden = !t.value.trim(); }
     else if (f === 'valorTxt') { o.valor = parseMoney(t.value); o.valorManual = true; }
+    else if (f === 'gorjetaTxt') { o.gorjeta = parseMoney(t.value); }     // NOVO: gorjeta (número); o texto digitado já ficou em o.gorjetaTxt
     else if (f === 'payTxt') {                                            // valor a receber
       var n = parseMoney(t.value);
       o.pay.amount = n > 0 ? n : null;
@@ -1173,6 +1189,16 @@
     }
     patchResumo(i);          // NOVO: o resumo do card (nome, bairro, refri...) acompanha o que você digita
     queueSave();
+  });
+
+  // NOVO: quando você TERMINA de digitar o valor ou a gorjeta (sai do campo), avisa a empresa.
+  // (O evento "change" só dispara ao sair do campo; assim não mandamos uma mensagem a cada tecla.)
+  list.addEventListener('change', function (e) {
+    var f = e.target.getAttribute('data-f');
+    if (f !== 'valorTxt' && f !== 'gorjetaTxt') return;
+    var card = e.target.closest('.card');
+    var o = card && S.orders[+card.getAttribute('data-i')];
+    if (o && o.loteId) marcarStatus(o);   // só pedido que veio de uma empresa
   });
 
   // --- Serviços e valor padrão ---
@@ -1557,6 +1583,7 @@
       refriText: refri.join(' + '), obsText: obs.join(' · '),
       feito: false,
       valor: v, valorTxt: fmtNum(v), valorManual: false,
+      gorjeta: 0, gorjetaTxt: '',    // NOVO: gorjeta começa vazia
       payTxt: fmtNum(amount), trocoTxt: fmtNum(troco),
       // marcas do lote: quem mandou, qual é o pedido lá no servidor e (só nos urgentes) a ordem de entrega
       loteId: item.id, loteN: p.n, seq: urgente ? item.id * 1000 + ordem : 0, ordemN: urgente ? ordem : 0, urgente: urgente,
@@ -1668,7 +1695,8 @@
   function marcarStatus(o) {
     if (!o || !o.loteId) return;
     S.sync = S.sync.filter(function (x) { return !(x.l === o.loteId && x.n === o.loteN); });
-    S.sync.push({ l: o.loteId, n: o.loteN, e: !!o.feito });
+    // Além do "entregue", leva o valor da entrega e a gorjeta em CENTAVOS (7,50 -> 750), números inteiros.
+    S.sync.push({ l: o.loteId, n: o.loteN, e: !!o.feito, v: centavos(o.valor), g: centavos(o.gorjeta) });
     queueSave();
     enviarStatus();
   }
@@ -1678,7 +1706,11 @@
     if (lt.enviando || !S.sync.length || !lotesAtivos()) return;
     var it = S.sync[0];
     lt.enviando = true;
-    conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', { entregue: !!it.e }, conta.token()).then(function (r) {
+    // v e g podem faltar em avisos guardados por uma versão antiga do app: aí o servidor mantém o que já tem.
+    var corpo = { entregue: !!it.e };
+    if (typeof it.v === 'number') corpo.valor_centavos = it.v;
+    if (typeof it.g === 'number') corpo.gorjeta_centavos = it.g;
+    conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', corpo, conta.token()).then(function (r) {
       lt.enviando = false;
       // 200 = avisou. Erro 4xx (menos 401/408/429) = o servidor não vai aceitar nunca (ex.: lote sumiu): descarta para não travar a fila.
       var descarta = r.status === 200 || (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429);
