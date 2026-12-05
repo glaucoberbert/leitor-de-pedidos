@@ -7,7 +7,8 @@
      2. cola as mensagens do WhatsApp (o MESMO leitor do app, o parser.js);
      3. confere cada pedido e marca refri, observação, talher e a urgência;
      4. toca em "Enviar" e o lote chega no celular do motoboy;
-     5. acompanha o que já foi entregue ("Enviados").
+     5. acompanha o que já foi entregue ("Enviados");
+     6. NOVO: abre e fecha o DIA (as entregas do dia), com o relatório no fechamento.
 
    O auth.js decide qual tela mostrar e chama:
      empresaUI.mostrar()   -> abre esta tela (conta de empresa logada)
@@ -54,7 +55,14 @@ var empresaUI = (function () {
       achado: null,       // motoboy encontrado pela busca: { motoboy_id, nome }
       texto: '',          // texto colado na caixa grande
       ocupado: false,     // esperando o servidor responder o envio?
-      // NOVO: avisos no celular (notificação com o app fechado).
+      // NOVO (dia da empresa): o dia que está aberto e as contas dele.
+      diaCarregou: false, // o servidor já respondeu se tem dia aberto?
+      dia: null,          // null = dia fechado; { id, aberto_em } = dia aberto
+      parcial: null,      // contas do dia ATÉ AGORA (entregas, recebido, a pagar)
+      ultimo: null,       // relatório do último dia fechado (para rever)
+      relatorio: null,    // relatório que está aparecendo na tela agora (null = nenhum)
+      diaOcupado: false,  // esperando o servidor abrir ou fechar o dia?
+      // avisos no celular (notificação com o app fechado).
       //   estado: 'checando' | 'desligado' | 'ligado' | 'bloqueado' (o Android negou) | 'sem-suporte'
       avisos: { estado: 'checando', ocupado: false, msg: '', ok: false }
     };
@@ -393,7 +401,8 @@ var empresaUI = (function () {
         '<button class="b2 emp-sair" type="button" data-c="sair">' + icones.svg('sair', 20) + '<span>Sair</span></button>' +
       '</header>' +
       '<div class="notice warn" id="emp-msg" hidden></div>' +
-      avisosHTML() +      // NOVO: botão para ligar os avisos no celular
+      avisosHTML() +      // botão para ligar os avisos no celular
+      '<div id="emp-dia"></div>' +   // NOVO: cartão "Dia de hoje" (desenhado pelo desenharDia)
       motoboysHTML() +
       colarHTML();
 
@@ -408,11 +417,12 @@ var empresaUI = (function () {
            '</button></div>';
     }
 
-    h += '<section class="emp-bloco" aria-labelledby="emp-t-env"><div class="emp-env-h"><h2 id="emp-t-env">Enviados</h2>' +
+    h += '<section class="emp-bloco" aria-labelledby="emp-t-env"><div class="emp-env-h"><h2 id="emp-t-env">Enviados hoje</h2>' +
          '<button class="link" type="button" data-emp="atualizar">Atualizar</button></div>' +
          '<div id="emp-enviados"></div></section>';
 
     painel.innerHTML = h;
+    desenharDia();        // NOVO
     desenharEnviados();
 
     if (idAtivo) {
@@ -428,9 +438,13 @@ var empresaUI = (function () {
   function desenharEnviados() {
     var el = $('emp-enviados');
     if (!el) return;
-    if (!E.enviados.length) { el.innerHTML = '<p class="hint">Nada enviado ainda.</p>'; return; }
+    // NOVO: a lista agora mostra só os lotes do DIA ABERTO (fechou o dia, a lista fica limpa).
+    if (!E.enviados.length) {
+      el.innerHTML = '<p class="hint">' + (E.diaCarregou && !E.dia ? 'Nenhum dia aberto.' : 'Nada enviado hoje ainda.') + '</p>';
+      return;
+    }
 
-    el.innerHTML = E.enviados.slice(0, 6).map(function (l) {
+    el.innerHTML = E.enviados.map(function (l) {
       var total = l.pedidos.length;
       var feitos = l.pedidos.filter(function (p) { return p.entregue; }).length;
       var faltam = total - feitos;
@@ -448,6 +462,120 @@ var empresaUI = (function () {
                  (p.gorjeta_centavos > 0 ? ' <small>+ gorjeta ' + reais(p.gorjeta_centavos) + '</small>' : '') + '</li>';
         }).join('') + '</ul></div>';
     }).join('');
+  }
+
+
+  /* ------------------------------------------------------------
+     5b. NOVO: CARTÃO "DIA DE HOJE" E RELATÓRIO
+     Fica num pedaço separado (#emp-dia) para a atualização automática
+     (a cada 15 s) redesenhar só ele, sem tirar o cursor dos campos.
+     ------------------------------------------------------------ */
+
+  // "1 entrega" / "3 entregas"
+  function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+
+  function desenharDia() {
+    var el = $('emp-dia');
+    if (!el) return;
+    // Se tem relatório na tela, ele ocupa o lugar do cartão até a pessoa tocar em "Fechar relatório".
+    el.innerHTML = E.relatorio ? relatorioHTML(E.relatorio) : cartaoDiaHTML();
+  }
+
+  // O cartão do dia (mesmo visual do cartão do app do motoboy).
+  function cartaoDiaHTML() {
+    if (!E.diaCarregou) {
+      return '<div class="dia"><span class="dia-l">Dia de hoje</span><p class="dia-s">Carregando…</p></div>';
+    }
+    var trava = E.diaOcupado ? ' disabled' : '';
+
+    // Dia FECHADO: botão para abrir (e, se tiver, o link do último relatório).
+    if (!E.dia) {
+      return '<div class="dia">' +
+        '<span class="dia-l">Dia de hoje</span><b class="dia-t">Fechado</b>' +
+        '<p class="dia-s">Abra o dia para enviar pedidos. No fim, feche o dia para ver o relatório.</p>' +
+        '<button class="dia-btn" type="button" data-emp="dia-abrir"' + trava + '>' + (E.diaOcupado ? 'Abrindo…' : 'Abrir o dia') + '</button>' +
+        (E.ultimo ? '<button class="link emp-dia-link" type="button" data-emp="rel-ultimo">Ver relatório do último dia</button>' : '') +
+        '</div>';
+    }
+
+    // Dia ABERTO: a hora em que abriu, o "a pagar" até agora e o botão de fechar.
+    var t = (E.parcial && E.parcial.total) || {};
+    var resumo = plural(t.entregas || 0, 'entrega feita', 'entregas feitas') +
+                 (t.pendentes ? (t.pendentes === 1 ? ' · falta 1' : ' · faltam ' + t.pendentes) : '') +
+                 (t.recebido_total_centavos ? ' · motoboy recebeu ' + reais(t.recebido_total_centavos) : '');
+    return '<div class="dia">' +
+      '<span class="dia-l">Dia aberto · desde ' + esc(quando(E.dia.aberto_em)) + '</span>' +
+      '<b class="dia-valor">' + reais(t.a_pagar_centavos || 0) + '</b>' +
+      '<span class="dia-s">a pagar ao motoboy até agora</span>' +
+      '<span class="dia-m">' + esc(resumo) + '</span>' +
+      '<button class="dia-btn" type="button" data-emp="dia-fechar"' + trava + '>' + (E.diaOcupado ? 'Fechando…' : 'Fechar o dia') + '</button>' +
+      '</div>';
+  }
+
+  // As contas de um motoboy (ou do total) em linhas: "Dinheiro ...... R$ 42,50".
+  function contasHTML(c) {
+    var rec = c.recebido || {};
+    function linha(rot, val, forte) {
+      return '<li class="emp-rel-li' + (forte ? ' forte' : '') + '"><span>' + rot + '</span><b>' + val + '</b></li>';
+    }
+    return '<ul class="emp-rel-l">' +
+      linha('Entregas feitas', String(c.entregas || 0)) +
+      linha('Valor das entregas', reais(c.valor_entregas_centavos)) +
+      linha('Gorjetas', reais(c.gorjetas_centavos)) +
+      linha('A pagar ao motoboy', reais(c.a_pagar_centavos), true) +
+      '</ul>' +
+      '<p class="emp-rel-sub">O motoboy recebeu dos clientes</p>' +
+      '<ul class="emp-rel-l">' +
+      linha('Dinheiro', reais(rec.dinheiro)) +
+      linha('Cartão', reais(rec.cartao)) +
+      linha('Pix', reais(rec.pix)) +
+      linha('Total recebido', reais(c.recebido_total_centavos), true) +
+      '</ul>';
+  }
+
+  // Avisos do relatório: o que ficou pendente ou sem informação (para conferir).
+  function alertasHTML(c) {
+    var a = [];
+    if (c.pendentes) a.push(plural(c.pendentes, 'pedido ficou', 'pedidos ficaram') + ' sem entregar (não entram na conta).');
+    if (c.sem_forma_centavos) a.push(reais(c.sem_forma_centavos) + ' em pedidos entregues sem forma de pagamento: confira com o motoboy.');
+    if (c.sem_valor) a.push(plural(c.sem_valor, 'entrega chegou', 'entregas chegaram') + ' sem o valor da corrida (app do motoboy desatualizado).');
+    return a.map(function (t) { return '<p class="notice warn">' + esc(t) + '</p>'; }).join('');
+  }
+
+  // Lista de clientes de um motoboy (fica recolhida; toca para abrir).
+  function clientesHTML(m) {
+    var nomes = { dinheiro: 'dinheiro', cartao: 'cartão', pix: 'Pix', pago: 'pago' };
+    var itens = (m.pedidos || []).map(function (p) {
+      var forma = nomes[p.forma] || 'conferir';
+      return '<li class="' + (p.entregue ? '' : 'pend') + '"><span>' + (p.entregue ? '✓ ' : '○ ') + esc(p.cliente || 'sem nome') + '</span>' +
+             '<small>' + (p.valor_pedido_centavos ? reais(p.valor_pedido_centavos) + ' · ' : '') + forma +
+             (p.gorjeta_centavos ? ' · gorjeta ' + reais(p.gorjeta_centavos) : '') + '</small></li>';
+    }).join('');
+    return '<details class="emp-rel-cli"><summary>Pedidos (' + (m.pedidos || []).length + ')</summary><ul>' + itens + '</ul></details>';
+  }
+
+  // O relatório inteiro (aparece ao fechar o dia, ou ao tocar em "Ver relatório do último dia").
+  function relatorioHTML(r) {
+    var t = r.total || {};
+    var mbs = r.motoboys || [];
+    var h = '<section class="emp-bloco emp-rel" aria-labelledby="emp-t-rel">' +
+      '<div class="emp-env-h"><h2 id="emp-t-rel">Relatório do dia</h2>' +
+      '<button class="link" type="button" data-emp="rel-fechar">Fechar</button></div>' +
+      '<p class="hint">' + esc(quando(r.aberto_em)) + ' até ' + esc(quando(r.fechado_em)) + ' · ' + plural(r.lotes || 0, 'lote', 'lotes') + '</p>' +
+      '<div class="emp-rel-g"><span>A pagar ao motoboy</span><b>' + reais(t.a_pagar_centavos) + '</b></div>' +
+      alertasHTML(t);
+
+    if (mbs.length > 1) {
+      // Mais de um motoboy: primeiro o TOTAL somado, depois um bloco para cada um.
+      h += '<h3 class="emp-rel-h">Total de todos</h3>' + contasHTML(t);
+      mbs.forEach(function (m) {
+        h += '<h3 class="emp-rel-h">' + esc(m.nome || 'Motoboy') + '</h3>' + contasHTML(m) + clientesHTML(m);
+      });
+    } else {
+      // Um motoboy só (o normal hoje): o total já é dele.
+      h += contasHTML(t) + (mbs[0] ? clientesHTML(mbs[0]) : '');
+    }
+    return h + '</section>';
   }
 
 
@@ -472,10 +600,64 @@ var empresaUI = (function () {
     });
   }
 
-  // Traz do servidor os lotes já enviados (e quais pedidos já foram entregues).
+  // NOVO: traz do servidor o DIA (aberto ou não), os lotes do dia e as contas até agora.
+  // (Antes vinha só a lista "Enviados"; agora vem tudo numa resposta só.)
+  function guardarDia(d) {
+    E.diaCarregou = true;
+    E.dia = d.dia || null;
+    E.enviados = Array.isArray(d.lotes) ? d.lotes : [];
+    E.parcial = d.parcial || null;
+    E.ultimo = d.ultimo || null;
+  }
+
   function carregarEnviados() {
-    return api('GET', '/lotes/enviados').then(function (r) {
-      if (r.status === 200 && Array.isArray(r.dados)) { E.enviados = r.dados; desenharEnviados(); }
+    return api('GET', '/dia').then(function (r) {
+      if (r.status === 200 && r.dados) { guardarDia(r.dados); desenharDia(); desenharEnviados(); }
+    });
+  }
+
+  // NOVO: abre o dia. Devolve uma promessa com true (abriu) ou false (deu erro).
+  function abrirDia() {
+    if (E.diaOcupado) return Promise.resolve(false);
+    E.diaOcupado = true; desenharDia();
+    return api('POST', '/dia/abrir').then(function (r) {
+      E.diaOcupado = false;
+      if (r.status === 200 && r.dados) {
+        guardarDia(r.dados);
+        E.relatorio = null;       // abriu um dia novo: tira o relatório antigo da tela
+        desenharDia(); desenharEnviados();
+        return true;
+      }
+      desenharDia();
+      aviso(textoDoErro(r, 'Não consegui abrir o dia. Tente de novo.'));
+      return false;
+    });
+  }
+
+  // NOVO: fecha o dia e mostra o relatório.
+  function fecharDia() {
+    if (E.diaOcupado || !E.dia) return;
+    var falta = (E.parcial && E.parcial.total && E.parcial.total.pendentes) || 0;
+    var pergunta = falta
+      ? 'Ainda ' + (falta === 1 ? 'falta 1 entrega' : 'faltam ' + falta + ' entregas') + '. Fechar o dia mesmo assim? Elas aparecem no relatório como pendentes.'
+      : 'Fechar o dia agora? A lista de enviados fica limpa e o relatório fica salvo.';
+    if (!window.confirm(pergunta)) return;
+
+    E.diaOcupado = true; desenharDia();
+    api('POST', '/dia/fechar').then(function (r) {
+      E.diaOcupado = false;
+      if (r.status === 200 && r.dados && r.dados.resumo) {
+        E.relatorio = r.dados.resumo;
+        E.ultimo = r.dados.resumo;
+        E.dia = null; E.parcial = null; E.enviados = [];
+        desenharDia(); desenharEnviados();
+        aviso('');
+        var el = $('emp-dia'); if (el) try { el.scrollIntoView({ block: 'start' }); } catch (e) {}
+        return;
+      }
+      if (r.status === 409) { carregarEnviados(); aviso('Este dia já tinha sido fechado.'); return; }
+      desenharDia();
+      aviso(textoDoErro(r, 'Não consegui fechar o dia. Tente de novo.'));
     });
   }
 
@@ -563,6 +745,21 @@ var empresaUI = (function () {
     var ruins = E.pedidos.filter(function (p) { return problemas(p).length; }).length;
     if (ruins && !window.confirm(ruins + (ruins === 1 ? ' pedido ainda tem' : ' pedidos ainda têm') + ' algo para conferir. Enviar mesmo assim?')) return;
 
+    // NOVO: sem dia aberto, pergunta antes. Se disser sim, abre o dia e já envia.
+    if (E.diaCarregou && !E.dia) {
+      if (!window.confirm('O dia está fechado. Deseja abrir o dia agora?')) {
+        aviso('Para enviar, abra o dia primeiro.');
+        return;
+      }
+      abrirDia().then(function (ok) { if (ok) mandarLote(); });
+      return;
+    }
+    mandarLote();
+  }
+
+  // A parte que realmente manda o lote para o servidor (separada para poder vir depois do "abrir o dia").
+  function mandarLote() {
+    if (E.ocupado) return;
     var nomeMb = nomeDoMotoboy();
     var corpo = { motoboy_id: E.motoboyId, pedidos: E.pedidos.map(paraEnvio) };
     E.ocupado = true;
@@ -881,6 +1078,10 @@ var empresaUI = (function () {
     else if (a === 'manual') manual();
     else if (a === 'atualizar') carregarEnviados();
     else if (a === 'enviar') enviar();
+    else if (a === 'dia-abrir') abrirDia();                // NOVO: dia da empresa
+    else if (a === 'dia-fechar') fecharDia();
+    else if (a === 'rel-ultimo') { E.relatorio = E.ultimo; desenharDia(); }
+    else if (a === 'rel-fechar') { E.relatorio = null; desenharDia(); }
     else if (a === 'avisos-ligar') ligarAvisos();         // NOVO: avisos no celular
     else if (a === 'avisos-desligar') desligarAvisos();
     else if (a === 'avisos-teste') testarAvisos();

@@ -447,3 +447,33 @@ button.avatar { border: 0; padding: 0; cursor: pointer; }
 /* URGENTE (a empresa marcou): card em vermelho, faixa na lateral e a ordem de entrega (1ª, 2ª...) em bolinha vermelha. */
 #main .card.urg { border-color: #D92D33; box-shadow: inset 4px 0 0 #D92D33, var(--card-sombra); }
 #main .card.urg .info .ord { background: #D92D33; color: #fff; }
+
+
+/* ------------------------------------------------------------
+   NOVO: FOTO DO CUPOM  ("Foto do cupom", galeria e a caixinha
+   com o andamento da leitura e o botão "Ler com IA")
+   ------------------------------------------------------------ */
+.foto-acoes { margin-top: -6px; }
+.b-foto {
+  flex: 1 1 auto; min-height: 52px; padding: 8px 14px;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  border: 2px solid var(--mais); border-radius: 20px; background: transparent; color: var(--mais);
+  font: 700 16px/1.2 var(--f-body); cursor: pointer;
+}
+.b-galeria {
+  flex: none; width: 56px; height: 52px;
+  display: flex; align-items: center; justify-content: center;
+  border: 2px solid var(--mais); border-radius: 20px; background: transparent; color: var(--mais); cursor: pointer;
+}
+.foto-box {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--card-borda); border-radius: 18px; box-shadow: var(--card-sombra);
+}
+.foto-box[hidden] { display: none; }
+.foto-box p { margin: 0; font: 600 15px/1.4 var(--f-body); color: var(--ink); }
+.foto-box.ok { border-color: var(--ok); }
+.foto-box.warn { border-color: var(--warn); }
+.foto-box .row { gap: 10px; }
+.foto-box .b1, .foto-box .b2 { min-height: 46px; border-radius: 14px; }
+.foto-box .b1 { flex: 1 1 auto; }
+.foto-box .b1:disabled { opacity: .6; }

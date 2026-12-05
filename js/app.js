@@ -768,6 +768,28 @@
   // NOVO: pedido que veio de um lote da empresa (tem loteId) também não pode ser apagado pelo "Ler pedidos".
   function ehManual(o) { return !!o && (o.manual === true || o.time === 'manual' || !!o.loteId); }
 
+  // NOVO (foto do cupom): o foto.js usa isto para pôr na rota os pedidos lidos de uma FOTO.
+  //   blocos = lista de textos (um por pedido); fotoId = número da foto.
+  // Os cards da foto entram JUNTO com os que já estão na tela (5 cupons = 5 fotos na mesma rota).
+  // Ler a MESMA foto de novo (ex.: "Ler com IA") troca só os cards daquela foto.
+  // Devolve quantos pedidos achou (-1 se o app ainda está carregando).
+  function adicionarDaFoto(blocos, fotoId) {
+    if (!ui.pronto) return -1;
+    var novos = [];
+    blocos.forEach(function (b) { if (b && b.trim()) novos = novos.concat(lerPedidos(b)); });
+    novos.forEach(function (o) {
+      o.manual = true;      // o "Ler pedidos" (texto colado) não apaga card que veio de foto
+      o.fotoId = fotoId;    // de qual foto ele veio
+    });
+    if (S.demo) { S.orders = []; S.demo = false; $('demo').hidden = true; }   // tira os pedidos de exemplo
+    S.orders = ordenarPorNome(S.orders.filter(function (o) { return o.fotoId !== fotoId; }).concat(novos));
+    clearFim();
+    renderList(); updateSummary();
+    queueSave();
+    return novos.length;
+  }
+  window.appFoto = { adicionar: adicionarDaFoto, status: setStatus };
+
   function lerDaCaixa() {
     S.texto = ta.value;
     // Os pedidos manuais não estão no texto colado, então o "Ler pedidos" não pode apagá-los:
