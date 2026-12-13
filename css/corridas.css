@@ -54,10 +54,10 @@
 .wrap { position: relative; isolation: isolate; }
 .wrap::before {
   content: ""; position: absolute; z-index: -1;
-  top: -20px; left: 50%; width: 100vw; transform: translateX(-50%);
-  height: 80px; background: var(--banda); border-radius: 0 0 32px 32px;
+  top: calc(-20px - var(--sa-top)); left: 50%; width: 100vw; transform: translateX(-50%);
+  height: calc(80px + var(--sa-top)); background: var(--banda); border-radius: 0 0 32px 32px;
 }
-body[data-view="main"] .wrap::before { height: 196px; }
+body[data-view="main"] .wrap::before { height: calc(196px + var(--sa-top)); }
 
 
 /* ------------------------------------------------------------
@@ -258,7 +258,7 @@ body[data-view="main"] .wrap::before { height: 196px; }
    ------------------------------------------------------------ */
 
 /* Espaço no fim da página para a barra inferior não cobrir o último botão. */
-.wrap { padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+.wrap { padding-bottom: calc(92px + var(--sa-bottom)); }
 
 /* O avatar agora é um botão (leva ao Perfil). */
 button.avatar { border: 0; padding: 0; cursor: pointer; }
@@ -268,7 +268,7 @@ button.avatar { border: 0; padding: 0; cursor: pointer; }
 .nav-baixo {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
   display: flex; justify-content: center; gap: 4px;
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 10px calc(8px + var(--sa-bottom));
   background: var(--nav);
   border-top: 1px solid var(--line);
 }
@@ -477,3 +477,7 @@ button.avatar { border: 0; padding: 0; cursor: pointer; }
 .foto-box .b1, .foto-box .b2 { min-height: 46px; border-radius: 14px; }
 .foto-box .b1 { flex: 1 1 auto; }
 .foto-box .b1:disabled { opacity: .6; }
+
+/* NOVO: botões "Abrir mapa" / "Waze" do campo de link do pedido */
+.mapa-btns { display: inline-flex; gap: 8px; }
+#main a.cp { display: inline-flex; align-items: center; text-decoration: none; }

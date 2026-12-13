@@ -197,6 +197,7 @@ var empresaUI = (function () {
       name: o.name || '',
       bairro: o.bairro || '',
       addr: o.addr || '',
+      link: o.link || '',                  // NOVO: link do mapa que veio na mensagem (vai junto para o motoboy)
       forma: pay.kind || 'unknown',        // 'dinheiro' | 'cartao' | 'pix' | 'pago' | 'unknown' | 'none'
       valor: fmtNum(pay.amount),
       troco: fmtNum(pay.trocoPara),
@@ -236,6 +237,7 @@ var empresaUI = (function () {
       name: p.name.trim(),
       bairro: p.bairro.trim(),
       addr: p.addr.trim(),
+      link: (p.link || '').trim(),          // NOVO: o servidor confere (só aceita http/https)
       semEnd: false,
       pay: {
         kind: forma,

@@ -378,6 +378,22 @@
     if (o && r) r.innerHTML = resumoHTML(o);
   }
 
+  // NOVO: só aceita link que começa com http:// ou https:// (nunca "javascript:" etc.) e de tamanho razoável.
+  function linkSeguro(u) {
+    u = String(u || '').trim();
+    return /^https?:\/\/[^\s"'<>]+$/i.test(u) && u.length <= 300 ? u : '';
+  }
+
+  // NOVO: botões "Abrir" (Google Maps) e "Waze" (só quando o link traz as coordenadas, ex.: ?q=-21.12,-42.36).
+  function mapaBotoes(o) {
+    var u = linkSeguro(o.link);
+    if (!u) return '';
+    var h = '<a class="cp" href="' + esc(u) + '" target="_blank" rel="noopener">Abrir mapa</a>';
+    var c = u.match(/[?&](?:q|ll|query|destination)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/i) || u.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+    if (c) h += ' <a class="cp" href="https://waze.com/ul?ll=' + c[1] + ',' + c[2] + '&navigate=yes" target="_blank" rel="noopener">Waze</a>';
+    return h;
+  }
+
   function cardHTML(o, i) {
     return '<article class="card' + (o.feito ? ' done' : '') + (o.urgente && !o.feito ? ' urg' : '') + (o.aberto ? ' aberto' : '') + '" data-i="' + i + '">' +
       // Resumo (sempre visível): bolinha + nome · bairro + endereço + chips.
@@ -407,6 +423,11 @@
           '<button class="cp" type="button" data-act="copy-addr">Copiar</button></div>' +
           '<input class="in ad" data-f="addr" aria-label="Endereço" placeholder="Rua, número" value="' + esc(o.addr) + '" autocomplete="off">' +
           '<div class="notes" id="anote-' + i + '">' + addrNote(o) + '</div></div>' +
+
+        // NOVO: Link do mapa (Google Maps do iFood etc.). Serve para abrir no Maps/Waze quando o nome não acha o endereço.
+        '<div class="f"><div class="f-head"><span class="lab">Local no mapa (link)</span>' +
+          '<span class="mapa-btns" id="mapa-' + i + '">' + mapaBotoes(o) + '</span></div>' +
+          '<input class="in" data-f="link" inputmode="url" aria-label="Link do mapa" placeholder="cole o link do mapa (opcional)" value="' + esc(o.link || '') + '" autocomplete="off"></div>' +
 
         // Pagamento
         '<div class="f"><div class="f-head"><span class="lab">Pagamento</span>' +
@@ -740,6 +761,10 @@
         };
       })
     });
+    // NOVO: GARANTIA do "voltando". Se a rota terminou com TUDO entregue, o aviso sai agora, caso ainda não tenha saído.
+    // (O servidor ignora se já tinha avisado, então não toca duas vezes.)
+    var deLote = S.orders.every(function (o) { return o.feito; }) ? S.orders.filter(function (o) { return o.loteId; }).pop() : null;
+    if (deLote) { S.sync.push({ l: deLote.loteId, vo: true, t: S.orders.length }); enviarStatus(); }
     S.orders = []; S.texto = ''; S.ignored = 0; ta.value = '';
     clearFim();
     renderAll();
@@ -1180,7 +1205,7 @@
       o.pay = { kind: v, amount: o.pay.amount, trocoPara: v === 'dinheiro' ? o.pay.trocoPara : null, via: '' };
       patchCard(i); queueSave();
     }
-    else if (act === 'remover') { S.orders.splice(i, 1); renderList(); updateSummary(); queueSave(); }
+    else if (act === 'remover') { S.orders.splice(i, 1); renderList(); updateSummary(); queueSave(); avisarSeZerouPorRemocao(o); }
   });
 
   list.addEventListener('input', function (e) {
@@ -1197,6 +1222,7 @@
       var rb = $('refric-' + i); if (rb) rb.hidden = !t.value.trim();     // o botão Copiar só aparece se tem texto
     }
     else if (f === 'obsText') { var ob = $('obsc-' + i); if (ob) ob.hidden = !t.value.trim(); }
+    else if (f === 'link') { var mb = $('mapa-' + i); if (mb) mb.innerHTML = mapaBotoes(o); }   // NOVO: os botões acompanham o link digitado
     else if (f === 'valorTxt') { o.valor = parseMoney(t.value); o.valorManual = true; }
     else if (f === 'gorjetaTxt') { o.gorjeta = parseMoney(t.value); }     // NOVO: gorjeta (número); o texto digitado já ficou em o.gorjetaTxt
     else if (f === 'payTxt') {                                            // valor a receber
@@ -1599,6 +1625,7 @@
       id: uid(),
       name: String(p.name || ''), bairro: String(p.bairro || ''), addr: String(p.addr || ''),
       semEnd: !!p.semEnd,
+      link: linkSeguro(p.link),     // NOVO: o link do mapa que a empresa mandou
       pay: { kind: pay.kind || 'unknown', amount: amount, trocoPara: troco, via: pay.via || '' },
       refri: refri, obs: obs, warn: '',
       date: '', time: '',
@@ -1714,11 +1741,32 @@
   }
 
   // O pedido veio de uma empresa? Então guarda o "entregue" (ou o desfazer) para avisar a empresa.
+  // NOVO: quantas corridas ainda FALTAM ENTREGAR na tela (todas as empresas e pedidos manuais juntos).
+  // Pedido removido já saiu de S.orders, então nunca trava esta conta; desmarcar uma entrega faz ela subir.
+  function faltamNaTela() {
+    return S.orders.filter(function (x) { return !x.feito; }).length;
+  }
+
   function marcarStatus(o) {
     if (!o || !o.loteId) return;
-    S.sync = S.sync.filter(function (x) { return !(x.l === o.loteId && x.n === o.loteN); });
     // Além do "entregue", leva o valor da entrega e a gorjeta em CENTAVOS (7,50 -> 750), números inteiros.
-    S.sync.push({ l: o.loteId, n: o.loteN, e: !!o.feito, v: centavos(o.valor), g: centavos(o.gorjeta) });
+    // f = quantas faltam na tela AGORA, t = total da tela: o servidor só avisa "voltando" quando f chega a zero.
+    var item = { l: o.loteId, n: o.loteN, e: !!o.feito, v: centavos(o.valor), g: centavos(o.gorjeta), f: faltamNaTela(), t: S.orders.length };
+    // Troca no MESMO lugar da fila (não vai para o fim): a ordem em que você marcou é a ordem em que o servidor recebe.
+    var k = -1;
+    S.sync.forEach(function (x, j) { if (k < 0 && !x.vo && x.l === o.loteId && x.n === o.loteN) k = j; });
+    if (k >= 0) S.sync[k] = item; else S.sync.push(item);
+    queueSave();
+    enviarStatus();
+  }
+
+  // NOVO: a corrida removida era a última que faltava? Então a rota zerou sem uma entrega nova: avisa "voltando".
+  // (Só se já houve alguma entrega feita e a rota tem pedido de empresa, para saber quem avisar.)
+  function avisarSeZerouPorRemocao(removido) {
+    if (removido.feito || faltamNaTela() > 0) return;
+    var deLote = S.orders.filter(function (x) { return x.feito && x.loteId; }).pop();
+    if (!deLote) return;
+    S.sync.push({ l: deLote.loteId, vo: true, t: S.orders.length });
     queueSave();
     enviarStatus();
   }
@@ -1732,7 +1780,13 @@
     var corpo = { entregue: !!it.e };
     if (typeof it.v === 'number') corpo.valor_centavos = it.v;
     if (typeof it.g === 'number') corpo.gorjeta_centavos = it.g;
-    conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', corpo, conta.token()).then(function (r) {
+    if (typeof it.f === 'number') corpo.faltam_tela = it.f;      // NOVO: quantas faltam na tela
+    if (typeof it.t === 'number') corpo.total_tela = it.t;
+    // NOVO: item "vo" = só avisar que está voltando (a rota zerou por remoção); os demais são marcações de entrega.
+    var chamada = it.vo
+      ? conta.chamar('POST', '/lotes/' + it.l + '/voltando', { total_tela: it.t }, conta.token())
+      : conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', corpo, conta.token());
+    chamada.then(function (r) {
       lt.enviando = false;
       // 200 = avisou. Erro 4xx (menos 401/408/429) = o servidor não vai aceitar nunca (ex.: lote sumiu): descarta para não travar a fila.
       var descarta = r.status === 200 || (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429);

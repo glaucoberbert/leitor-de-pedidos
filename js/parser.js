@@ -440,6 +440,11 @@ function isNameLike(t) {
 
 // Recebe o texto de UMA mensagem e devolve o pedido (ou null se não der pra entender).
 function parseBody(body) {
+  // NOVO: guarda o 1º link da mensagem (ex.: Google Maps com a localização do cliente) para o card poder abri-lo.
+  // Ele continua saindo do texto do endereço (o Spoke recebe o endereço em texto), mas agora não é jogado fora.
+  var achouLink = body.match(/https?:\/\/[^\s]+/i);
+  var link = achouLink ? achouLink[0].replace(/[)\].,;]+$/, '') : '';
+
   // 1) Limpa cada linha: tira links (o Spoke recebe o endereço em texto) e espaços repetidos.
   var lines = body.split('\n').map(function (l) {
     return l.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
@@ -520,6 +525,7 @@ function parseBody(body) {
     bairro: a.bairro,
     addr: a.addr,
     semEnd: false,                        // "vai sem endereço?" (a tela muda isso)
+    link: link,                           // NOVO: link do mapa ('' se a mensagem não trouxe)
     pay: parsePay(payLines),
     refri: refri,
     obs: obs.concat(a.extras),            // observações da mensagem primeiro, depois as do endereço

@@ -43,7 +43,7 @@
   width: min(300px, 84vw);
   background: var(--surface);
   border-right: 1px solid var(--line);
-  padding: max(20px, env(safe-area-inset-top, 0px)) 16px max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  padding: calc(20px + var(--sa-top)) 16px calc(24px + var(--sa-bottom)) max(16px, env(safe-area-inset-left, 0px));
   display: flex; flex-direction: column; gap: 14px;
   overflow-y: auto;
   transform: translateX(-100%);

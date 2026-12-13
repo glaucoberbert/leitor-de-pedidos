@@ -55,16 +55,36 @@
    ------------------------------------------------------------ */
 * { box-sizing: border-box; }   /* a largura de um elemento já inclui borda e espaçamento interno */
 
+/* NOVO: FOLGA DAS BARRAS DO CELULAR.
+   No APK, o app ocupa a tela inteira, até atrás do relógio/Wi-Fi (em cima) e dos botões do Android (embaixo).
+   --sa-top e --sa-bottom = altura dessas barras. O navegador informa por env(safe-area-inset-*);
+   o Capacitor (APK) às vezes informa por --safe-area-inset-*. Usamos o MAIOR dos dois.
+   Se o celular não informar nada no APK, o tema.js liga a classe "apk-folga" com valores seguros. */
+:root {
+  --sa-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --sa-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+}
+html.apk-folga { --sa-top: 32px; --sa-bottom: 48px; }
+
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
   font: 400 16px/1.4 var(--f-body);
-  /* Cima 20px, lados no mínimo 16px (e maiores se o celular tiver "notch"), baixo 48px. */
-  padding-top: 20px;
-  padding-bottom: 48px;
+  /* Cima 20px, lados no mínimo 16px (e maiores se o celular tiver "notch"), baixo 48px.
+     NOVO: + a altura das barras do celular (relógio em cima, botões embaixo). */
+  padding-top: calc(20px + var(--sa-top));
+  padding-bottom: calc(48px + var(--sa-bottom));
   padding-left: max(16px, env(safe-area-inset-left, 0px));
   padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+/* NOVO: faixa parada atrás do relógio/Wi-Fi. Ao rolar a tela, o conteúdo passa por baixo dela
+   (antes o texto aparecia embaixo do relógio). No tema Azul ela fica azul. */
+body::before {
+  content: ""; position: fixed; top: 0; left: 0; right: 0; z-index: 35;
+  height: var(--sa-top); pointer-events: none;
+  background: var(--bg); background-image: linear-gradient(var(--banda, transparent), var(--banda, transparent));
 }
 
 /* .wrap = a coluna central. Limita a largura e empilha as seções com espaço entre elas. */
@@ -371,7 +391,7 @@ h2 { margin: 0; }
   position: fixed; inset: 0; z-index: 50;
   display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, .55);
-  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  padding: max(16px, var(--sa-top)) max(16px, env(safe-area-inset-right, 0px)) max(16px, var(--sa-bottom)) max(16px, env(safe-area-inset-left, 0px));
 }
 .sair-box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; max-width: 420px; width: 100%; display: flex; flex-direction: column; gap: 12px; }
 .sair-box b { font: 700 24px/1.1 var(--f-display); text-transform: uppercase; letter-spacing: .02em; }

@@ -58,6 +58,8 @@
 
   // Desenha a foto num "canvas" com no máximo "lado" pixels no lado maior.
   // cinza = true deixa em preto e branco com mais contraste (ajuda a leitura do cupom térmico).
+  // cinza = 'limiar' faz preto OU branco comparando cada ponto com a vizinhança
+  //         (tira a sombra da mão/papel curvado; é a 2ª tentativa quando a 1ª lê mal).
   function desenhar(img, lado, cinza) {
     var esc = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight));
     var c = document.createElement('canvas');
@@ -73,9 +75,35 @@
         y = y < 0 ? 0 : y > 255 ? 255 : y;
         px[i] = px[i + 1] = px[i + 2] = y;
       }
+      if (cinza === 'limiar') limiarLocal(px, c.width, c.height);
       g.putImageData(d, 0, 0);
     }
     return c;
+  }
+
+  // Limiar local: um ponto vira PRETO se for bem mais escuro que a média dos vizinhos
+  // (janela de ~1/36 da foto). Usa "imagem integral" para a média sair rápido.
+  function limiarLocal(px, w, h) {
+    var r = Math.max(8, Math.round(Math.max(w, h) / 72));
+    var soma = new Float64Array((w + 1) * (h + 1));
+    for (var y = 0; y < h; y++) {
+      var linha = 0;
+      for (var x = 0; x < w; x++) {
+        linha += px[(y * w + x) * 4];
+        soma[(y + 1) * (w + 1) + x + 1] = soma[y * (w + 1) + x + 1] + linha;
+      }
+    }
+    var saida = new Uint8ClampedArray(w * h);
+    for (y = 0; y < h; y++) {
+      var y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (x = 0; x < w; x++) {
+        var x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        var area = (x1 - x0) * (y1 - y0);
+        var media = (soma[y1 * (w + 1) + x1] - soma[y0 * (w + 1) + x1] - soma[y1 * (w + 1) + x0] + soma[y0 * (w + 1) + x0]) / area;
+        saida[y * w + x] = px[(y * w + x) * 4] < media - 12 ? 0 : 255;
+      }
+    }
+    for (var i = 0; i < saida.length; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = saida[i];
   }
 
 
@@ -123,95 +151,222 @@
 
 
   /* ---------- 4. ARRUMAR O TEXTO DO CUPOM ----------
-     O cupom tem muita coisa que não interessa (CNPJ, telefone, subtotal...).
+     O cupom tem muita coisa que não interessa (CNPJ, telefone, taxa, cashback...).
      Aqui tiramos o lixo e montamos o pedido no jeito que o parser.js entende:
        Nome
-       Rua, número - Bairro (complemento)
+       Rua, número - Bairro
        2 Coca 2L
-       Dinheiro R$ 42,50 troco para 50                                   */
+       Dinheiro R$ 42,50 troco para 50
+       Obs: Apto 302 · Entregar até 15:01
+
+     Feito para servir a QUALQUER cupom, testado com os dois modelos de etiqueta
+     mais comuns por aqui:
+       - iFood: o nome vem SEM rótulo, na linha antes do "0800 ... ID:";
+         pagamento em "Pagamento realizado / Online" e "Cobrar do cliente: R$ X".
+       - Brendi: tudo com rótulo ("Nome:", "Endereco:", "Forma de pagamento:"),
+         mas o valor às vezes vem na LINHA DE BAIXO e o endereço quebra em
+         várias linhas (até no meio da palavra: "de A" + "ndrade").            */
 
   function semAcento(t) { return t.normalize('NFD').replace(/[̀-ͯ]/g, ''); }
 
-  // Linhas que nunca são dado de entrega.
-  var LIXO = /\b(CNPJ|CPF|INSCRI|I\.E\.|TELEFONE|FONE|TEL|WHATS\w*|CELULAR|WWW|HTTP\S*|OBRIGAD\w*|VOLTE SEMPRE|DOCUMENTO|CUPOM|SENHA|ATENDENTE|OPERADOR|CAIXA|EMISSAO|DATA|HORA|SUB-?TOTAL|DESCONTO|ACRESCIMO|TAXA|QTD|QTDE|ITENS?|DESCRICAO|VL\.?\s*UNIT\w*|UNIT\w*|PRECO|VIA\s+(DO\s+)?(CLIENTE|ENTREGADOR|COZINHA)|PEDIDO\s*(N|NO|NUMERO|#)\b|COMANDA|MESA)\b/;
-  var RUA = /^(R|RUA|AV|AVENIDA|AL|ALAMEDA|TV|TRAVESSA|BECO|ESTRADA|ROD|RODOVIA|PRACA|PCA|LARGO|VILA)\b\.?/;
-  var DINHEIRO = /(?:R\$\s*)?(\d{1,4}(?:\.\d{3})*,\d{2}|\d{1,4}\.\d{2})/;
+  // Linhas que nunca são dado de entrega (comparadas sem acento e em MAIÚSCULAS).
+  var LIXO = /\b(CNPJ|CPF|INSCRI|I\.E\.|TELEFONE|FONE|TEL|WHATS\w*|CELULAR|WWW|HTTP\S*|\S+\.COM(\.BR)?|OBRIGAD\w*|VOLTE SEMPRE|DOCUMENTO|CUPOM|SENHA|ATENDENTE|OPERADOR|EMISSAO|DATA|HORA|SUB-?TOTAL|DESCONTOS?|ACRESCIMO|TAXA|QTD|QTDE|ITENS|DESCRICAO|VL\.?\s*UNIT\w*|PRECO|VIA\s+(DO\s+)?(CLIENTE|ENTREGADOR|COZINHA)|PEDIDO\s*(N|NO|NUMERO|#|:)|COMANDA|MESA|CIDADE|CEP|LOCALIZADOR|PRIMEIRO PEDIDO|COLETA|PARCEIRA|PRIM\w*\s+PEDID\w*|CONFIRME|EXPEDICAO|ENTREGA PROPRIA|GESTOR|IMPRESSO|BRENDI|CASHBACK|CRIADO EM|TOTAL DE (ITENS|PEDIDOS)|PAGAMENTO VIA|[0GOPQ]800|[I1L]D\s*:)/;
+  // Títulos de seção que aparecem sozinhos na linha.
+  var TITULO = /^(CLIENTE|PAGAMENTO|PRODUTOS|PEDIDO|ENTREGA|DELIVERY|CASHBACK|EGA|IFOOD|INFORMACOES DE ENTR\w*|DADOS (DO CLIENTE|DA ENTREGA))$/;
+  // Começo de endereço: "Rua ...", "Av. ...", "R. ..." (mas não "R$ 10,00").
+  var RUA = /^(R|RUA|AV|AVENIDA|AL|ALAMEDA|TV|TRAVESSA|BECO|ESTRADA|ROD|RODOVIA|PRACA|PCA|LARGO|VILA)\.?\s+[A-Z]/;
+  // A linha "0800 705 1020 ID: 66673450" do iFood (a leitura às vezes troca 0 por G/P/Q e I por 1).
+  var ZERO800 = /(^|\s)[0GOPQ]800\b|\b[I1L]D\s*:\s*\d/;
+  var DINHEIRO = /(?:R\$\s*)?-?\s*(\d{1,4}(?:\.\d{3})*,\d{2}|\d{1,4}\.\d{2})/;
+
+  // Rótulos que a gente entende. "campo" = onde o valor vai; os de texto livre
+  // (endereço, complemento, referência, obs) continuam nas linhas de baixo.
+  var ROTULOS = [
+    { re: /^(CLIENTE|NOME( DO CLIENTE)?|DESTINATARIO)\s*:\s*(.*)$/, campo: 'nome' },
+    { re: /^(ENDERECO( DE ENTREGA)?|END\.?|LOGRADOURO)\s*:\s*(.*)$/, campo: 'end', livre: true },
+    { re: /^(BAIRRO)\s*:\s*(.*)$/, campo: 'bairro' },
+    { re: /^(COMPLEMENTO|COMPL?\.?)\s*:\s*(.*)$/, campo: 'compl', livre: true },
+    { re: /^(PONTO DE REFERENCIA|REFERENCIA|REF\.?)\s*:\s*(.*)$/, campo: 'ref', livre: true },
+    { re: /^(OBS\.?|OBSERVACAO|OBSERVACOES)\s*:\s*(.*)$/, campo: 'obs', livre: true },
+    { re: /^(FORMA DE PAGAMENTO|PAGAMENTO|PGTO|PAGTO)\s*:\s*(.*)$/, campo: 'forma' },
+    { re: /^(COBRAR DO CLIENTE|VALOR A COBRAR( DO CLIENTE)?|A COBRAR|COBRAR|A RECEBER|VALOR A RECEBER)\s*:?\s*(.*)$/, campo: 'cobrar' },
+    { re: /^(VALOR TOTAL( DO PEDIDO)?|TOTAL( DO PEDIDO)?|TOTAL A PAGAR)\s*:?\s*(.*)$/, campo: 'total' },
+    { re: /^(TROCO( PARA| P\/)?)\s*:?\s*(.*)$/, campo: 'troco' },
+    { re: /^(ENTREGA PREVISTA|PREVISAO( DE ENTREGA)?|ENTREGAR ATE)\s*:?\s*(.*)$/, campo: 'prazo' }
+  ];
+
+  // Junta duas linhas de um texto que quebrou. Se a de cima encheu a largura do
+  // cupom e a de baixo começa com letra minúscula, a palavra foi cortada no meio
+  // ("Meirel" + "es" = "Meireles"); se não, junta com espaço.
+  function juntar(a, b, largura, tamAnterior) {
+    if (!a) return b;
+    var cheia = tamAnterior >= largura - 2;     // a ÚLTIMA linha lida encheu a largura do cupom?
+    return (cheia && /^[a-zà-ú]/.test(b)) ? a + b : a + ' ' + b;
+  }
+
+  // "R. Argelia, numero 8" -> "R. Argelia, 8"; "Santo Antonio. 653" -> "Santo Antonio, 653"
+  function arrumarEndereco(e) {
+    return e.replace(/,?\s*n(u|ú)mero\s*(\d)/i, ', $2')
+            .replace(/(\D)[.;]\s+(\d+\s*(-|$))/, '$1, $2')
+            .replace(/\s*-\s*$/, '')
+            .trim();
+  }
+
+  // Nome sem rótulo (iFood): só letras e espaços, de 1 a 5 palavras.
+  // Corta o que vier depois (ex.: anotação à caneta "1+ Taxa" lida junto).
+  function pareceNome(l) {
+    var m = l.match(/^[A-Za-zÀ-ú][A-Za-zÀ-ú' ]{1,60}/);
+    if (!m) return '';
+    var n = m[0].trim();
+    var palavras = n.split(/\s+/);
+    if (palavras.length > 5 || n.length < 3) return '';
+    if (LIXO.test(semAcento(n).toUpperCase()) || TITULO.test(semAcento(n).toUpperCase())) return '';
+    return n;
+  }
 
   function limparCupom(texto) {
-    var nome = '', end = '', bairro = '', compl = '', forma = '', total = '', troco = '', obs = [], itens = [], soltas = [];
+    var d = { nome: '', end: '', bairro: '', compl: '', ref: '', obs: '', forma: '', total: '', cobrar: '', troco: '', prazo: '' };
+    var pagoOnline = false, itens = [], soltas = [], candidato = '';
+    var aberto = null;     // campo de texto livre que ainda pode continuar na linha de baixo
+    var esperando = null;  // rótulo que veio vazio: o valor está na próxima linha
 
-    texto.replace(/\r/g, '').split('\n').forEach(function (bruta) {
-      // Limpa a "sujeira" típica da leitura: aspas, barras, tracinhos soltos no começo,
-      // e junta valor quebrado ("36, 00" -> "36,00").
-      var l = bruta.replace(/[“”"'‘’|_*•«»]+/g, ' ')
-                   .replace(/(\d)\s*([.,])\s+(\d{2})\b/g, '$1$2$3')
-                   .replace(/\s+/g, ' ').trim()
-                   .replace(/^[^A-Za-zÀ-ú0-9(]+/, '');
-      // Uma letra perdida antes do rótulo ("E Endereço: ...") também sai.
-      if (/^[A-Za-z]\s+(CLIENTE|NOME|ENDERE|END\.|BAIRRO|COMPL|REF|OBS|TROCO|FORMA|PAGAMENTO|TOTAL)/i.test(semAcento(l))) l = l.slice(2);
-      if (!l) return;
+    // Limpa a "sujeira" típica da leitura: aspas, barras, asteriscos, junta "36, 00" -> "36,00".
+    var linhas = texto.replace(/\r/g, '').split('\n').map(function (bruta) {
+      return bruta.replace(/[“”"‘’|_*•«»]+/g, ' ')
+                  .replace(/(\d)\s*([.,])\s+(\d{2})\b/g, '$1$2$3')
+                  .replace(/\s+/g, ' ').trim()
+                  .replace(/^[^A-Za-zÀ-ú0-9(]+/, '');
+    });
+    var largura = Math.max.apply(null, linhas.map(function (l) { return l.length; }).concat([20]));
+
+    function guardar(campo, valor) {
+      valor = valor.replace(/[\s.=:;,\-–—]+$/, '').trim();
+      if (!valor) return;
+      if (campo === 'forma') {
+        var V = semAcento(valor).toUpperCase();
+        if (/PAGO|ONLINE/.test(V)) pagoOnline = true;
+        if (/PIX/.test(V)) d.forma = 'Pix';
+        else if (/CARTAO|CREDITO|DEBITO|MAQUIN/.test(V)) d.forma = 'Cartão';
+        else if (/DINHEIRO|ESPECIE/.test(V)) d.forma = 'Dinheiro';
+        return;
+      }
+      if (campo === 'total' || campo === 'cobrar' || campo === 'troco') {
+        var v = valor.match(DINHEIRO) || valor.match(/(\d{1,4})/);
+        if (v) d[campo] = v[1];
+        return;
+      }
+      if (campo === 'prazo') {
+        var h = valor.match(/\d{1,2}:\d{2}/g);
+        if (h) d.prazo = h[h.length - 1];       // "16:05 - 16:15" -> o limite é 16:15
+        return;
+      }
+      if (campo === 'nome') { d.nome = pareceNome(valor) || valor; return; }
+      if (campo === 'end' || campo === 'bairro') { d[campo] = valor; return; }   // com rótulo, substitui
+      d[campo] = d[campo] ? d[campo] + ' · ' + valor : valor;
+    }
+
+    var tamAnterior = 0;   // tamanho da linha anterior (para saber se o texto quebrou no meio da palavra)
+    linhas.forEach(function (l) {
+      var tam = tamAnterior; tamAnterior = l.length;
+      if (!l) { aberto = null; return; }                                  // linha em branco fecha o campo
       var L = semAcento(l).toUpperCase();
-      if (/^[-=*.~•:\s]{3,}$/.test(l)) return;                          // linha de tracinhos
-      if (/^\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}$/.test(l)) return;       // só um telefone
+      if (/^[-=*.~•:\s]{2,}$/.test(l) || /^-+$/.test(l)) { aberto = null; return; }   // tracinhos
+      if (/^\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}$/.test(l)) return;         // só um telefone
+      if (/^\d{5}-?\d{3}$/.test(l)) return;                               // só um CEP
 
-      // Campos com rótulo ("Cliente: Fulano"). fim() tira pontinhos e sinais soltos do fim.
-      var m;
-      function fim(v) { return v.replace(/[\s.=:;,\-–—]+$/, '').trim(); }
-      if ((m = L.match(/^(CLIENTE|NOME|DESTINATARIO)\s*:?\s*(.+)$/))) { nome = fim(l.slice(l.length - m[2].length)); return; }
-      if ((m = L.match(/^(ENDERECO( DE ENTREGA)?|END\.?|ENTREGA|LOGRADOURO)\s*:\s*(.+)$/))) { end = fim(l.slice(l.length - m[3].length)); return; }
-      if ((m = L.match(/^BAIRRO\s*:?\s*(.+)$/))) { bairro = fim(l.slice(l.length - m[1].length)); return; }
-      if ((m = L.match(/^(COMPLEMENTO|COMPL\.?|REFERENCIA|REF\.?|PONTO DE REFERENCIA)\s*:?\s*(.+)$/))) { compl = fim(l.slice(l.length - m[2].length)); return; }
-      if ((m = L.match(/^(OBS\.?|OBSERVACAO|OBSERVACOES)\s*:?\s*(.+)$/))) { obs.push(fim(l.slice(l.length - m[2].length))); return; }
-      var ehTroco = L.match(/TROCO\s*(PARA|P\/|P)?\s*:?\s*(R\$\s*)?([\d.,]+)/);
-      if (ehTroco) troco = ehTroco[3];
-      if (/\b(FORMA|PAGAMENTO|PGTO|PAGTO)\b/.test(L) || /^(DINHEIRO|CARTAO|CREDITO|DEBITO|PIX|PAGO)\b/.test(L)) {
-        if (/PIX/.test(L)) forma = 'Pix';
-        else if (/CARTAO|CREDITO|DEBITO|MAQUIN/.test(L)) forma = 'Cartão';
-        else if (/DINHEIRO|ESPECIE/.test(L)) forma = 'Dinheiro';
-        else if (/\bPAGO\b|ONLINE|IFOOD/.test(L)) forma = 'Pago';
-        var vf = l.match(DINHEIRO); if (vf && !total) total = vf[1];   // "Dinheiro R$ 60,00": já pega o valor
+      // Pagamento já feito pelo app/online ("Pagamento realizado", "Ja pago online - NAO COBRAR").
+      if (/PAGAMENTO REALIZADO|JA PAGO|PAGO ONLINE|NAO COBRAR|^ONLINE\b|^PAGO\b/.test(L)) { pagoOnline = true; aberto = null; return; }
+
+      // Rótulo conhecido?
+      for (var i = 0; i < ROTULOS.length; i++) {
+        var m = L.match(ROTULOS[i].re);
+        if (!m) continue;
+        var valor = l.slice(l.length - m[m.length - 1].length);         // o valor com acento original
+        var campo = ROTULOS[i].campo;
+        esperando = null; aberto = null;
+        if (valor.trim()) guardar(campo, valor);
+        else esperando = campo;                                           // valor na linha de baixo
+        if (ROTULOS[i].livre) aberto = campo;
         return;
       }
-      if (/^(VALOR\s+)?TOTAL\b|^A\s+(PAGAR|RECEBER)|^COBRAR/.test(L)) {
-        var v = l.match(DINHEIRO); if (v) total = v[1];
+
+      // Linha que começa com a forma de pagamento ("Dinheiro - Troco para R$ 50,00", "Cartão de crédito").
+      if (/^(DINHEIRO|CARTAO|CREDITO|DEBITO|PIX|ESPECIE)\b/.test(L)) {
+        guardar('forma', l);
+        var tr = L.match(/TROCO\s*(PARA|P\/)?\s*:?\s*(R\$\s*)?([\d.,]+)/);
+        if (tr) guardar('troco', tr[3]);
+        esperando = null; aberto = null;
         return;
       }
-      if (ehTroco) return;                                               // a linha do troco já foi lida
-      if (LIXO.test(L)) return;
+
+      // O valor de um rótulo que veio vazio ("TOTAL:" e embaixo "R$ 28,31").
+      if (esperando) { guardar(esperando, l); esperando = null; return; }
+
+      if (TITULO.test(L)) { aberto = null; return; }
+
+      // Guarda a última linha com cara de nome (mesmo que tenha sujeira depois, ex.: "Adrieli Ventura 1+ Taxa").
+      var pn = ZERO800.test(L) ? '' : pareceNome(l);
+      if (pn) candidato = pn;
+
+      if (LIXO.test(L)) {
+        // iFood: o nome do cliente é a linha logo ANTES do "0800 ... ID:".
+        if (ZERO800.test(L) && !d.nome && candidato) d.nome = candidato;
+        aberto = null;
+        return;
+      }
+
+      // Continuação de endereço / complemento / referência quebrados em várias linhas.
+      if (aberto) { d[aberto] = juntar(d[aberto], l, largura, tam); return; }
 
       // Item ("1 Coca-Cola 2L ..... 12,00"): tira o preço do fim. A comida o parser ignora sozinho.
-      if (/^\d{1,2}\s*(X\s+|UN\s+|\s)/i.test(l)) {
-        var item = l.split(',')[0]                                   // item quase nunca tem vírgula: o resto é sujeira
-                    .replace(/(\w)-\s+(\w)/g, '$1-$2')                   // "Coca- Cola" -> "Coca-Cola"
-                    .replace(/(\s*(R\$\s*)?\d{1,4}[.,]\d{2})+\s*$/, '').trim();
-        // tira pedacinhos soltos do fim ("o", "E", "RE"), mas guarda tamanho de bebida ("2L", "600ml")
+      if (/^\d{1,2}\s*(X\b|UN\b|\s)/i.test(l)) {
+        var item = l.split(',')[0]
+                    .replace(/(\w)-\s+(\w)/g, '$1-$2')
+                    .replace(/(\s*(R\$\s*)?-?\d{1,4}[.,]\d{0,2})+\s*$/, '')
+                    .replace(/\s*R\$\s*$/, '').trim();
         var pal = item.split(' ');
         while (pal.length > 2 && pal[pal.length - 1].length <= 2 && !/^\d+(L|ML)$/i.test(pal[pal.length - 1])) pal.pop();
         item = pal.join(' ');
-        if (/[A-Za-zÀ-ú]{2,}/.test(item)) itens.push(item);
+        if (/[A-Za-zÀ-ú]{3,}/.test(item)) itens.push(item);
         return;
       }
-      if (RUA.test(L) && !end) { end = fim(l); return; }
-      soltas.push(l);
+      if (RUA.test(L) && !d.end) { d.end = l; aberto = 'end'; return; }
+
+      soltas.push(l);   // linha que a gente não reconheceu (usada só se não achar o nome)
     });
 
-    // Monta o pedido.
-    var linhas = [];
-    if (nome) linhas.push(nome);
-    if (end) linhas.push(end + (bairro ? ' - ' + bairro : ''));
-    else if (bairro) linhas.push(bairro);
-    if (compl) obs.unshift(compl);           // complemento vira observação ("Obs: Apto 302")
-    linhas = linhas.concat(itens);
-    var pag = (forma && forma !== 'Pago' ? forma + ' ' : forma === 'Pago' ? 'Pago' : '') +
-              (forma !== 'Pago' && total ? 'R$ ' + total : '') +
-              (forma === 'Dinheiro' && troco ? ' troco para ' + troco : '');
-    if (pag.trim()) linhas.push(pag.trim());
-    obs.forEach(function (o) { linhas.push('Obs: ' + o); });
+    // ---- Monta o pedido ----
+    var saida = [];
+    if (d.nome) saida.push(d.nome);
+    if (d.end) {
+      var e = arrumarEndereco(d.end);
+      // Se o bairro veio separado e o endereço ainda não tem " - Bairro", junta.
+      saida.push(e + (d.bairro && e.indexOf(' - ') < 0 ? ' - ' + d.bairro : ''));
+    } else if (d.bairro) saida.push(d.bairro);
+    saida = saida.concat(itens);
 
-    // Sem o nome com rótulo, o cupom é de um jeito que a gente não conhece:
+    // Pagamento: "Cobrar do cliente" manda (R$ 0,00 = já pago). Senão, forma + total.
+    var cobrar = d.cobrar ? parseFloat(d.cobrar.replace(/\./g, '').replace(',', '.')) : null;
+    var pag = '';
+    if (cobrar === 0 || (pagoOnline && !cobrar)) pag = 'Pago';
+    else {
+      var valor = cobrar ? d.cobrar : d.total;
+      pag = (d.forma ? d.forma + ' ' : '') + (valor ? 'R$ ' + valor : '') +
+            (d.forma === 'Dinheiro' && d.troco ? ' troco para ' + d.troco : '');
+    }
+    if (pag.trim()) saida.push(pag.trim());
+
+    var obs = [d.compl, d.ref, d.obs].filter(Boolean);
+    if (d.prazo) obs.push('Entregar até ' + d.prazo);
+    if (obs.length) saida.push('Obs: ' + obs.join(' · '));
+
+    // Nota da leitura (para escolher a melhor entre as tentativas): nome e endereço valem mais.
+    limparCupom.nota = (d.nome ? 2 : 0) + (d.end ? 2 : 0) + (d.bairro ? 1 : 0) + (pag.trim() ? 1 : 0);
+
+    // Sem nome nenhum, o cupom é de um jeito que a gente não conhece:
     // devolve também as linhas soltas para o parser tentar achar o nome sozinho.
-    if (!nome) linhas = soltas.concat(linhas);
-    return linhas.join('\n');
+    if (!d.nome) saida = soltas.concat(saida);
+    return saida.join('\n');
   }
   window.limparCupom = limparCupom;   // (fica visível para testar no console)
 
@@ -252,16 +407,25 @@
     var id = ++estado.contador;
     caixa('Abrindo a foto…', 'info', false);
 
+    var foto = null;
     abrirImagem(arquivo).then(function (r) {
+      foto = r;
       // Versão pequena (JPEG) guardada para o "Ler com IA"; versão cinza maior para a leitura normal.
       var jpeg = desenhar(r.img, 1280, false).toDataURL('image/jpeg', 0.75).split(',')[1];
-      var cinza = desenhar(r.img, 1800, true);
-      URL.revokeObjectURL(r.url);
       estado.ultima = { id: id, jpeg: jpeg };
-      return lerNormal(cinza);
+      return lerNormal(desenhar(r.img, 1800, true));
     }).then(function (texto) {
+      var limpo = limparCupom(texto), nota = limparCupom.nota;
+      // Leu mal (sem nome ou sem endereço)? Tenta de novo com o "limiar" (tira sombra) e fica com a melhor.
+      if (nota >= 4) return limpo;
+      caixa('Tentando ler de novo, com mais contraste…', 'info', false);
+      return lerNormal(desenhar(foto.img, 1800, 'limiar')).then(function (texto2) {
+        var limpo2 = limparCupom(texto2);
+        return limparCupom.nota > nota ? limpo2 : limpo;
+      });
+    }).then(function (limpo) {
       estado.ocupado = false;
-      var limpo = limparCupom(texto);
+      if (foto) URL.revokeObjectURL(foto.url);
       var n = limpo.trim() ? window.appFoto.adicionar([limpo], id) : 0;
       if (n < 0) { caixa('O app ainda está carregando. Tente de novo em instantes.', 'warn', false); return; }
       caixa(n > 0

@@ -67,7 +67,7 @@
 .emp-card.urg { border-color: #D92D33; box-shadow: inset 4px 0 0 #D92D33, var(--card-sombra); }
 
 /* Botão de enviar fica grudado embaixo da tela, para não precisar rolar até o fim */
-.emp-enviar { position: sticky; bottom: 12px; z-index: 5; }
+.emp-enviar { position: sticky; bottom: calc(12px + var(--sa-bottom)); z-index: 5; }
 .emp-enviar .b1 { width: 100%; min-height: 56px; border-radius: 16px; font: 700 17px/1.2 var(--f-body); box-shadow: var(--sombra); }
 
 /* Lista "Enviados" */

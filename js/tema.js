@@ -112,6 +112,22 @@ var tema = (function () {
     else if (consulta.addListener) consulta.addListener(ouvir);   // navegadores antigos
   }
 
+  // NOVO: FOLGA DAS BARRAS NO APK.
+  // Se o app está no APK (Capacitor) e o celular NÃO informa a altura do relógio/botões,
+  // liga a classe "apk-folga" (valores seguros no style.css) para nada ficar colado nas bordas.
+  function conferirFolga() {
+    var C = window.Capacitor;
+    if (!(C && typeof C.isNativePlatform === 'function' && C.isNativePlatform())) return;
+    var teste = document.createElement('div');
+    teste.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;height:var(--sa-top);width:1px;top:0;left:0';
+    document.body.appendChild(teste);
+    var alto = teste.getBoundingClientRect().height;
+    teste.remove();
+    if (alto < 1) document.documentElement.classList.add('apk-folga');
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', conferirFolga);
+  else conferirFolga();
+
   return {
     definir: definir,
     escolha: function () { return atual; },
