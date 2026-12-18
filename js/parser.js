@@ -439,6 +439,22 @@ function isNameLike(t) {
 }
 
 // Recebe o texto de UMA mensagem e devolve o pedido (ou null se não der pra entender).
+// NOVO: deixa um telefone brasileiro bonito: (32) 98366-8750 (11 dígitos) ou (32) 8426-3477 (10). Outro tamanho fica como veio.
+function formatarTel(txt) {
+  var d = String(txt || '').replace(/\D/g, '');
+  if (d.length >= 12 && d.slice(0, 2) === '55') d = d.slice(2);      // tira o +55
+  if (d.length === 11) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+  if (d.length === 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
+  return String(txt || '').trim();
+}
+
+// NOVO: a linha é SÓ um telefone? (aceita "Tel:", "Whats:", "/" na frente e +55). Devolve o telefone formatado ou ''.
+function telDaLinha(linha) {
+  var t = String(linha || '').replace(/^[\s\/|:.\-]*((tel(efone)?|fone|cel(ular)?|whats(app)?|zap|contato)\s*[:.\-]?\s*)?/i, '').trim();
+  if (!/^(\+?55\s*)?\(?\d{2}\)?\s*9?\s?\d{4}[-\s]?\d{4}$/.test(t)) return '';
+  return formatarTel(t);
+}
+
 function parseBody(body) {
   // NOVO: guarda o 1º link da mensagem (ex.: Google Maps com a localização do cliente) para o card poder abri-lo.
   // Ele continua saindo do texto do endereço (o Spoke recebe o endereço em texto), mas agora não é jogado fora.
@@ -448,6 +464,15 @@ function parseBody(body) {
   // 1) Limpa cada linha: tira links (o Spoke recebe o endereço em texto) e espaços repetidos.
   var lines = body.split('\n').map(function (l) {
     return l.replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+  });
+
+  // NOVO: uma linha que é SÓ um telefone vira o campo "tel" do pedido (e sai do texto, para não atrapalhar a leitura).
+  var tel = '';
+  lines = lines.map(function (l) {
+    var t = telDaLinha(l);
+    if (!t) return l;
+    if (!tel) tel = t;
+    return '';
   });
 
   // 2) Agrupa em blocos (linhas em branco separam). Guardamos de qual bloco cada linha veio.
@@ -526,6 +551,7 @@ function parseBody(body) {
     addr: a.addr,
     semEnd: false,                        // "vai sem endereço?" (a tela muda isso)
     link: link,                           // NOVO: link do mapa ('' se a mensagem não trouxe)
+    tel: tel,                             // NOVO: telefone do cliente ('' se a mensagem não trouxe)
     pay: parsePay(payLines),
     refri: refri,
     obs: obs.concat(a.extras),            // observações da mensagem primeiro, depois as do endereço

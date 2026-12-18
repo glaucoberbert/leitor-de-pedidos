@@ -225,7 +225,7 @@
   }
 
   function limparCupom(texto) {
-    var d = { nome: '', end: '', bairro: '', compl: '', ref: '', obs: '', forma: '', total: '', cobrar: '', troco: '', prazo: '' };
+    var d = { tel: '', nome: '', end: '', bairro: '', compl: '', ref: '', obs: '', forma: '', total: '', cobrar: '', troco: '', prazo: '' };
     var pagoOnline = false, itens = [], soltas = [], candidato = '';
     var aberto = null;     // campo de texto livre que ainda pode continuar na linha de baixo
     var esperando = null;  // rótulo que veio vazio: o valor está na próxima linha
@@ -271,7 +271,7 @@
       if (!l) { aberto = null; return; }                                  // linha em branco fecha o campo
       var L = semAcento(l).toUpperCase();
       if (/^[-=*.~•:\s]{2,}$/.test(l) || /^-+$/.test(l)) { aberto = null; return; }   // tracinhos
-      if (/^\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}$/.test(l)) return;         // só um telefone
+      if (/^\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}$/.test(l)) { if (!d.tel) d.tel = l; return; }   // só um telefone: guarda o 1º (é do cliente)
       if (/^\d{5}-?\d{3}$/.test(l)) return;                               // só um CEP
 
       // Pagamento já feito pelo app/online ("Pagamento realizado", "Ja pago online - NAO COBRAR").
@@ -343,6 +343,7 @@
       // Se o bairro veio separado e o endereço ainda não tem " - Bairro", junta.
       saida.push(e + (d.bairro && e.indexOf(' - ') < 0 ? ' - ' + d.bairro : ''));
     } else if (d.bairro) saida.push(d.bairro);
+    if (d.tel) saida.push(d.tel);        // NOVO: telefone do cliente numa linha só (o parser.js põe no campo Telefone)
     saida = saida.concat(itens);
 
     // Pagamento: "Cobrar do cliente" manda (R$ 0,00 = já pago). Senão, forma + total.

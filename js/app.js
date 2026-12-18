@@ -394,6 +394,19 @@
     return h;
   }
 
+  // NOVO: botões "WhatsApp" e "Ligar" do telefone do cliente. Só aparecem com um número que dê para usar.
+  // Com DDD (10 ou 11 dígitos) vale para os dois (o app põe o 55 do Brasil); sem DDD (8 ou 9) só dá para ligar.
+  function telBotoes(o) {
+    var d = String(o.tel || '').replace(/\D/g, '');
+    if (d.length >= 12 && d.slice(0, 2) === '55') d = d.slice(2);
+    if (d.length === 10 || d.length === 11) {
+      return '<a class="cp" href="https://wa.me/55' + d + '" target="_blank" rel="noopener">WhatsApp</a> ' +
+             '<a class="cp" href="tel:+55' + d + '">Ligar</a>';
+    }
+    if (d.length === 8 || d.length === 9) return '<a class="cp" href="tel:' + d + '">Ligar</a>';
+    return '';
+  }
+
   function cardHTML(o, i) {
     return '<article class="card' + (o.feito ? ' done' : '') + (o.urgente && !o.feito ? ' urg' : '') + (o.aberto ? ' aberto' : '') + '" data-i="' + i + '">' +
       // Resumo (sempre visível): bolinha + nome · bairro + endereço + chips.
@@ -423,6 +436,11 @@
           '<button class="cp" type="button" data-act="copy-addr">Copiar</button></div>' +
           '<input class="in ad" data-f="addr" aria-label="Endereço" placeholder="Rua, número" value="' + esc(o.addr) + '" autocomplete="off">' +
           '<div class="notes" id="anote-' + i + '">' + addrNote(o) + '</div></div>' +
+
+        // NOVO: Telefone do cliente, com botões para abrir o WhatsApp ou ligar.
+        '<div class="f"><div class="f-head"><span class="lab">Telefone / WhatsApp</span>' +
+          '<span class="mapa-btns" id="tel-' + i + '">' + telBotoes(o) + '</span></div>' +
+          '<input class="in" data-f="tel" inputmode="tel" aria-label="Telefone do cliente" placeholder="(32) 99999-9999 (opcional)" value="' + esc(o.tel || '') + '" autocomplete="off"></div>' +
 
         // NOVO: Link do mapa (Google Maps do iFood etc.). Serve para abrir no Maps/Waze quando o nome não acha o endereço.
         '<div class="f"><div class="f-head"><span class="lab">Local no mapa (link)</span>' +
@@ -1267,6 +1285,7 @@
       var rb = $('refric-' + i); if (rb) rb.hidden = !t.value.trim();     // o botão Copiar só aparece se tem texto
     }
     else if (f === 'obsText') { var ob = $('obsc-' + i); if (ob) ob.hidden = !t.value.trim(); }
+    else if (f === 'tel') { var tb = $('tel-' + i); if (tb) tb.innerHTML = telBotoes(o); }       // NOVO: os botões acompanham o telefone digitado
     else if (f === 'link') { var mb = $('mapa-' + i); if (mb) mb.innerHTML = mapaBotoes(o); }   // NOVO: os botões acompanham o link digitado
     else if (f === 'valorTxt') { o.valor = parseMoney(t.value); o.valorManual = true; }
     else if (f === 'gorjetaTxt') { o.gorjeta = parseMoney(t.value); }     // NOVO: gorjeta (número); o texto digitado já ficou em o.gorjetaTxt
@@ -1678,6 +1697,7 @@
       name: String(p.name || ''), bairro: String(p.bairro || ''), addr: String(p.addr || ''),
       semEnd: !!p.semEnd,
       link: linkSeguro(p.link),     // NOVO: o link do mapa que a empresa mandou
+      tel: String(p.tel || '').replace(/[^0-9()+\-. ]/g, '').slice(0, 30),   // NOVO: telefone que a empresa mandou (só números e sinais)
       pay: { kind: pay.kind || 'unknown', amount: amount, trocoPara: troco, via: pay.via || '' },
       refri: refri, obs: obs, warn: '',
       date: '', time: '',

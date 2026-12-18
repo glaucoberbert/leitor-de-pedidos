@@ -198,6 +198,7 @@ var empresaUI = (function () {
       bairro: o.bairro || '',
       addr: o.addr || '',
       link: o.link || '',                  // NOVO: link do mapa que veio na mensagem (vai junto para o motoboy)
+      tel: o.tel || '',                    // NOVO: telefone do cliente (vai junto para o motoboy)
       forma: pay.kind || 'unknown',        // 'dinheiro' | 'cartao' | 'pix' | 'pago' | 'unknown' | 'none'
       valor: fmtNum(pay.amount),
       troco: fmtNum(pay.trocoPara),
@@ -238,6 +239,7 @@ var empresaUI = (function () {
       bairro: p.bairro.trim(),
       addr: p.addr.trim(),
       link: (p.link || '').trim(),          // NOVO: o servidor confere (só aceita http/https)
+      tel: (p.tel || '').trim(),            // NOVO: o servidor confere (só números e sinais de telefone)
       semEnd: false,
       pay: {
         kind: forma,
@@ -373,6 +375,8 @@ var empresaUI = (function () {
               ? '<div class="f"><label class="lab" for="' + id + 'troco">Troco pra (R$)</label><input class="in sm" id="' + id + 'troco" inputmode="decimal" data-campo="troco" data-uid="' + p.uid + '" value="' + esc(p.troco) + '" placeholder="opcional" autocomplete="off"></div>'
               : '') +
           '</div></div>' +
+        '<div class="f"><label class="lab" for="' + id + 'tel">Telefone do cliente (opcional)</label>' +
+          '<input class="in" id="' + id + 'tel" inputmode="tel" data-campo="tel" data-uid="' + p.uid + '" value="' + esc(p.tel) + '" placeholder="(32) 99999-9999" autocomplete="off"></div>' +
         '<div class="f"><label class="lab" for="' + id + 'refriTxt">Refri</label>' +
           '<input class="in refri' + (p.refriTxt.trim() ? ' has' : '') + '" id="' + id + 'refriTxt" data-campo="refriTxt" data-uid="' + p.uid + '" value="' + esc(p.refriTxt) + '" placeholder="sem refri" autocomplete="off"></div>' +
         '<div class="f"><label class="lab" for="' + id + 'obsTxt">Observação</label>' +
