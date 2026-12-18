@@ -30,7 +30,7 @@
   <!-- NOVO: temas (Noite, Dia, Azul). Vem por ÚLTIMO para sobrescrever as cores antigas -->
   <link rel="stylesheet" href="css/tema.css?v=8">
   <!-- NOVO: visual da tela Corridas (topo, cartão do dia, cards). Vem depois do tema.css -->
-  <link rel="stylesheet" href="css/corridas.css?v=13">
+  <link rel="stylesheet" href="css/corridas.css?v=14">
   <!-- NOVO: visual da tela da conta de empresa (js/empresa.js) -->
   <link rel="stylesheet" href="css/empresa.css?v=13">
 
@@ -169,6 +169,18 @@
         </div>
       </div>
 
+      <!-- NOVO: pop-up único de conferência do "Sair com entregas" (o app.js preenche e mostra) -->
+      <div class="conf-fundo" id="confFundo" hidden>
+        <div class="conf-caixa" role="dialog" aria-modal="true" aria-labelledby="confTitulo">
+          <h3 id="confTitulo">Confira antes de sair</h3>
+          <ul class="conf-lista" id="confLista"></ul>
+          <div class="row">
+            <button class="b1" id="confOk" type="button">OK, tudo certo</button>
+            <button class="b2" id="confVoltar" type="button">Voltar</button>
+          </div>
+        </div>
+      </div>
+
       <!-- NOVO: avisos de lote que chegou da empresa (o app.js desenha aqui; vazio some) -->
       <div class="lotes" id="lotes" aria-live="polite"></div>
 
@@ -190,6 +202,10 @@
 
       <!-- Resumo e fechamento da rota -->
       <section class="sum" id="sum" aria-label="Resumo da rota"></section>
+      <!-- NOVO: "Sair com entregas" abre UM pop-up de conferência (maquininha, refri, talher) antes de sair -->
+      <div class="row">
+        <button class="b1 sair-btn" id="sair" type="button">Sair com entregas</button>
+      </div>
       <div class="row fim-acoes">
         <button class="b2" id="copyall" type="button" style="flex:1 1 auto">Copiar lista toda</button>
         <button class="b1" id="terminar" type="button">Terminar rota</button>
@@ -322,7 +338,7 @@
   <script src="js/empresa.js?v=17"></script>
   <script src="js/auth.js?v=9"></script>
   <script src="js/menu.js?v=8"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/app.js?v=15"></script>
   <script src="js/foto.js?v=2"></script>
 </body>
 </html>

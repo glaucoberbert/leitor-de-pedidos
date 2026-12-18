@@ -507,6 +507,8 @@
     var hint = $('hintfim'), btn = $('terminar');
     var podeTerminar = ui.pronto && !!S.turno && !S.demo && n > 0;
     btn.disabled = !podeTerminar;
+    // NOVO: "Sair com entregas" só vale com pedido ainda por entregar (os já entregues não entram na conferência).
+    $('sair').disabled = !(ui.pronto && !S.demo && S.orders.some(function (o) { return !o.feito; }));
     if (S.demo && n) { hint.hidden = false; hint.textContent = 'Isto é um exemplo. Cole suas mensagens pra começar.'; }
     else if (!S.turno && n) { hint.hidden = false; hint.textContent = 'Abra as entregas no cartão do dia pra poder terminar a rota.'; }
     else hint.hidden = true;
@@ -716,6 +718,49 @@
     try { $('fim').scrollIntoView({ block: 'center' }); } catch (e) {}
   }
   function clearFim() { $('fim').innerHTML = ''; }
+
+  // ---------- NOVO: SAIR COM ENTREGAS (conferência antes de sair) ----------
+
+  // Junta os nomes de uma lista de pedidos ("Maria, João e Ana"). Mostra o texto extra do pedido entre parênteses.
+  function nomesDe(lista, extra) {
+    var itens = lista.map(function (o) {
+      var n = (o.name || '').trim() || 'sem nome';
+      var x = extra ? extra(o) : '';
+      return x ? n + ' (' + x + ')' : n;
+    });
+    if (itens.length <= 1) return itens.join('');
+    return itens.slice(0, -1).join(', ') + ' e ' + itens[itens.length - 1];
+  }
+
+  // Monta as linhas da conferência olhando só os pedidos que ainda faltam entregar.
+  // Maquininha = pagamento em cartão. Refri = campo de refri preenchido. Talher = marcado pela empresa ou escrito na observação.
+  function linhasDaConferencia() {
+    var falta = S.orders.filter(function (o) { return !o.feito; });
+    var cartao = falta.filter(function (o) { return o.pay && o.pay.kind === 'cartao'; });
+    var refri = falta.filter(function (o) { return (o.refriText || '').trim(); });
+    var talher = falta.filter(function (o) {
+      if (o.talher === true) return true;
+      if (o.talher === false) return false;
+      return /talher/i.test(o.obsText || '') && !/sem\s+talher/i.test(o.obsText || '');
+    });
+    var linhas = [];
+    if (cartao.length) linhas.push('🏧 Pegar a <b>maquininha</b> (cartão): ' + esc(nomesDe(cartao)));
+    if (refri.length) linhas.push('🥤 Pegar o <b>refrigerante</b>: ' + esc(nomesDe(refri, function (o) { return o.refriText.trim(); })));
+    if (talher.length) linhas.push('🍴 Pegar o <b>talher</b>: ' + esc(nomesDe(talher)));
+    return linhas;
+  }
+
+  function fecharConferencia() { $('confFundo').hidden = true; }
+
+  function sairComEntregas() {
+    if (S.demo || !S.orders.some(function (o) { return !o.feito; })) return;
+    var linhas = linhasDaConferencia();
+    // Nada para conferir: não incomoda com pop-up, só confirma na tela.
+    if (!linhas.length) { setStatus('Nada para conferir (sem maquininha, refri ou talher). Boa entrega!', 'ok'); return; }
+    $('confLista').innerHTML = linhas.map(function (l) { return '<li>' + l + '</li>'; }).join('');
+    $('confFundo').hidden = false;
+    $('confOk').focus();
+  }
 
   // Ação do botão "Terminar rota": decide se salva direto ou se pergunta antes.
   function terminarRota() {
@@ -1376,6 +1421,13 @@
   });
 
   $('terminar').addEventListener('click', terminarRota);
+
+  // NOVO: Sair com entregas — OK fecha o pop-up e libera a saída; Voltar, toque fora ou Esc só fecham.
+  $('sair').addEventListener('click', sairComEntregas);
+  $('confOk').addEventListener('click', function () { fecharConferencia(); setStatus('Conferido. Boa entrega!', 'ok'); });
+  $('confVoltar').addEventListener('click', fecharConferencia);
+  $('confFundo').addEventListener('click', function (e) { if (e.target === $('confFundo')) fecharConferencia(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('confFundo').hidden) fecharConferencia(); });
 
   // Respostas dos avisos (Terminar rota / descartar).
   $('fim').addEventListener('click', function (e) {
