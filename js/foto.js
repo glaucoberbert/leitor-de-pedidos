@@ -60,13 +60,16 @@
   // cinza = true deixa em preto e branco com mais contraste (ajuda a leitura do cupom térmico).
   // cinza = 'limiar' faz preto OU branco comparando cada ponto com a vizinhança
   //         (tira a sombra da mão/papel curvado; é a 2ª tentativa quando a 1ª lê mal).
-  function desenhar(img, lado, cinza) {
+  // girar = true: gira a foto 90° (a foto saiu de lado); usado só na 3ª tentativa.
+  function desenhar(img, lado, cinza, girar) {
     var esc = Math.min(1, lado / Math.max(img.naturalWidth, img.naturalHeight));
     var c = document.createElement('canvas');
-    c.width = Math.round(img.naturalWidth * esc);
-    c.height = Math.round(img.naturalHeight * esc);
+    var w = Math.round(img.naturalWidth * esc), h = Math.round(img.naturalHeight * esc);
+    c.width = girar ? h : w;
+    c.height = girar ? w : h;
     var g = c.getContext('2d');
-    g.drawImage(img, 0, 0, c.width, c.height);
+    if (girar) { g.translate(0, w); g.rotate(-Math.PI / 2); }    // gira 90° para a esquerda
+    g.drawImage(img, 0, 0, w, h);
     if (cinza) {
       var d = g.getImageData(0, 0, c.width, c.height), px = d.data;
       for (var i = 0; i < px.length; i += 4) {
@@ -246,6 +249,21 @@
   }
 
   var TEL_NA_LINHA = /\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}/;
+  // Telefone do cupom lido com ruído: "(31; 9292-2543" -> o ")" virou ";" ou ":".
+  var TEL_RUIM = /\(?\d{2}[\);:.,]?\s*9?\s?\d{4}-?\s?\d{4}/;
+  function formatarFone(t) {
+    var d = t.replace(/\D/g, '');
+    if (d.length === 11) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 7) + '-' + d.slice(7);
+    if (d.length === 10) return '(' + d.slice(0, 2) + ') ' + d.slice(2, 6) + '-' + d.slice(6);
+    return t;
+  }
+  // Nome do cliente com lixo do OCR: tira símbolos do começo e pedaços de 1-2 letras do fim.
+  function limparNome(l) {
+    var t = l.replace(/^[^A-Za-zÀ-ú]+/, '').replace(/[|_~=<>]+/g, ' ');
+    var pal = t.split(/\s+/);
+    while (pal.length > 1 && pal[pal.length - 1].replace(/[^A-Za-zÀ-ú]/g, '').length <= 2) pal.pop();
+    return pareceNome(pal.join(' ')) || pal.join(' ');
+  }
 
   // ---------- CUPOM DO "PROGRAMA CONSUMER" (Menudino) ----------
   // Jeito do cupom (de cima para baixo):
@@ -260,22 +278,36 @@
   //   TOTAL PAGO
   //   CARTAO DE CREDITO VISA   140,43       <- (ou "PIX MANUAL <chave>   33,90")
   // Devolve o texto no formato do parser.js, ou '' se não parece esse cupom (aí vale a leitura genérica).
+  function numero(t) { var n = parseFloat(String(t || '').replace(/\./g, '').replace(',', '.')); return isNaN(n) ? null : n; }
+  // Primeiro valor em dinheiro da primeira linha (depois de "ini") que bate com o padrão, ou null.
+  function valorLinha(linhas, U, ini, padrao) {
+    for (var k = ini; k < linhas.length; k++) if (padrao.test(U[k])) { var v = numero(ultimoValor(linhas[k])); if (v != null) return v; }
+    return null;
+  }
+
   function limparConsumer(linhas, largura) {
     var U = linhas.map(function (l) { return semAcento(l).toUpperCase(); });
     var iEnt = -1, i;
-    for (i = 0; i < U.length; i++) if (/^\(.{0,16}\bNO\s+END\w{2,}\)?$/.test(U[i]) || /ENTREGAR NO ENDERE/.test(U[i])) { iEnt = i; break; }
+    for (i = 0; i < U.length; i++) if (/\([^)]{0,18}\bNO\s+END\w{2,}/.test(U[i]) || /ENTREGAR NO ENDERE/.test(U[i])) { iEnt = i; break; }
     if (iEnt < 0) return '';                                   // não é esse cupom
 
     // ---- Nome e telefone: as linhas de cima do "(Entregar no endereço)", depois de "NAO E DOCUMENTO FISCAL" ----
     var ini = 0;
     for (i = 0; i < iEnt; i++) if (/DOCUMENTO\s+FISCAL/.test(U[i])) ini = i + 1;
-    var nome = '', tel = '';
+    var nome = '', tel = '', iTel = -1;
+    var CABECALHO = /PEDIDO|IMPRESSO|ENDERECO|CONSUMER|PROGRAMA|GERADO|ESTABELEC|DELIVERY|SUSHI|FISCAL|ENTREGAR/;
     for (i = ini; i < iEnt; i++) {
       if (!linhas[i]) continue;
-      var mt = linhas[i].match(TEL_NA_LINHA);
-      if (mt) { if (!tel) tel = mt[0]; continue; }
-      if (!nome && !/PEDIDO|IMPRESSO|ENDERECO|CONSUMER/.test(U[i])) nome = pareceNome(linhas[i]) || linhas[i];
+      var mt = linhas[i].match(TEL_RUIM);
+      if (mt) { if (!tel) { tel = formatarFone(mt[0]); iTel = i; } continue; }
     }
+    // O nome é a linha logo ACIMA do telefone (se não achou telefone, a primeira linha que não é cabeçalho).
+    var cand = [];
+    for (i = ini; i < iEnt; i++) if (linhas[i] && i !== iTel && !CABECALHO.test(U[i])) cand.push(i);
+    var iNome = -1;
+    if (iTel >= 0) { cand.forEach(function (k) { if (k < iTel) iNome = k; }); }
+    else if (cand.length) iNome = cand[0];
+    if (iNome >= 0) { nome = limparNome(linhas[iNome]); if (nome.replace(/[^A-Za-zÀ-ú]/g, '').length < 3) nome = ''; }
 
     // ---- Endereço: linhas coladas até a linha em branco / "Entregador" / "ABERTO" ----
     var bloco = [];
@@ -314,12 +346,18 @@
     var totalPagar = '', iPago = -1, pgCaneta = false;
     for (i = iEnt; i < linhas.length; i++) {
       if (/TOTAL A PAGAR/.test(U[i])) totalPagar = ultimoValor(linhas[i]) || totalPagar;
-      if (/^TOTAL PAGO/.test(U[i]) && iPago < 0) iPago = i;
+      if (/\bTOTAL\s+PAGO\b/.test(U[i]) && iPago < 0) iPago = i;
       if (/^P[GQ]\.?$/.test(U[i]) || /\bPG\b/.test(U[i])) pgCaneta = true;      // "PG" escrito à caneta = pago
     }
-    var forma = '', pago = 0;
+    var forma = '', pago = '';
+    if (iPago < 0) {                                          // bloco "TOTAL PAGO" estragado: procura a forma no cupom todo
+      for (i = iEnt; i < linhas.length; i++) {
+        if (/PIX\s+MANUAL|\bPIX\b/.test(U[i])) { forma = 'pix'; break; }
+        if (/CARTAO|CREDITO|DEBITO|\bVISA\b|MASTERCARD/.test(U[i]) && !/PRE?FER/.test(U[i])) { forma = 'cartao'; pago = ultimoValor(linhas[i]); }
+      }
+    }
     if (iPago >= 0) {
-      for (i = iPago + 1; i < linhas.length && !/^(ATENDENTE|OBRIGAD)/.test(U[i]); i++) {
+      for (i = iPago + 1; i < linhas.length && !/^\W*(ATENDENTE|OBRIGAD)/.test(U[i]); i++) {
         if (!linhas[i]) continue;
         var vlr = ultimoValor(linhas[i]);
         if (/PIX/.test(U[i])) { forma = 'pix'; break; }
@@ -329,7 +367,15 @@
     }
     var pag = '';
     if (forma === 'pix' || pgCaneta) pag = 'Pago';              // Pix manual vai para a chave do restaurante; "PG" = já pago
-    else if (forma === 'cartao') pag = 'Cartão R$ ' + (totalPagar || pago);
+    else if (forma === 'cartao') {
+      var vTot = valorLinha(linhas, U, iEnt, /^\W*TOTAL\s*[:;.,]?\s*\d/), vEnt = valorLinha(linhas, U, iEnt, /ENTREGA/), vDesc = valorLinha(linhas, U, iEnt, /DESCONTO/);
+      var calc = vTot != null ? vTot + (vEnt || 0) - (vDesc || 0) : null;
+      var cands = [totalPagar, pago].map(numero).concat([calc]).filter(function (x) { return x != null && x > 0; });
+      var certo = null;
+      cands.forEach(function (a, ia) { cands.forEach(function (b, ib) { if (ia < ib && Math.abs(a - b) < 0.006 && certo == null) certo = a; }); });
+      if (certo == null && cands.length === 1 && cands[0] >= 15) certo = cands[0];   // só uma leitura: usa (total abaixo de R$ 15 é leitura suspeita: a entrega sozinha já é R$ 8-10)
+      pag = certo != null ? 'Cartão R$ ' + certo.toFixed(2).replace('.', ',') : 'Cartão';   // leituras diferentes: deixa o valor para você conferir
+    }
     else if (forma === 'dinheiro') {
       var nTotal = parseFloat((totalPagar || '0').replace(/\./g, '').replace(',', '.'));
       var nPago = parseFloat((pago || '0').replace(/\./g, '').replace(',', '.'));
@@ -344,7 +390,7 @@
     saida = saida.concat(itens);
     if (pag) saida.push(pag);
     if (compl) saida.push('Obs: ' + compl);
-    limparCupom.nota = (nome ? 2 : 0) + (rua ? 2 : 0) + (bairro ? 1 : 0) + (pag ? 1 : 0);
+    limparCupom.nota = (nome ? 2 : 0) + (rua ? 2 : 0) + (bairro ? 1 : 0) + (pag ? 1 : 0) + (tel ? 1 : 0);
     return saida.join('\n');
   }
 
@@ -541,11 +587,18 @@
     }).then(function (texto) {
       var limpo = limparCupom(texto), nota = limparCupom.nota;
       // Leu mal (sem nome ou sem endereço)? Tenta de novo com o "limiar" (tira sombra) e fica com a melhor.
-      if (nota >= 4) return limpo;
+      if (nota >= 6 || (nota >= 4 && !/PROGRAMA|CONSUMER/i.test(texto))) return limpo;   // cupom Consumer só dispensa a 2ª tentativa com nota 6+
       caixa('Tentando ler de novo, com mais contraste…', 'info', false);
       return lerNormal(desenhar(foto.img, 1800, 'limiar')).then(function (texto2) {
-        var limpo2 = limparCupom(texto2);
-        return limparCupom.nota > nota ? limpo2 : limpo;
+        var limpo2 = limparCupom(texto2), nota2 = limparCupom.nota;
+        var melhor = nota2 > nota ? limpo2 : limpo, notaM = Math.max(nota, nota2);
+        if (notaM >= 4) return melhor;
+        // Ainda ilegível: a foto pode ter saído DE LADO. Tenta girada 90° e fica com a melhor.
+        caixa('Tentando ler de novo, com a foto girada…', 'info', false);
+        return lerNormal(desenhar(foto.img, 1800, 'limiar', true)).then(function (texto3) {
+          var limpo3 = limparCupom(texto3);
+          return limparCupom.nota > notaM ? limpo3 : melhor;
+        });
       });
     }).then(function (limpo) {
       estado.ocupado = false;
