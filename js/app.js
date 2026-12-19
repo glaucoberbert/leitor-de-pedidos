@@ -77,6 +77,7 @@
     texto: SAMPLE,           // o que está na caixa de texto
     demo: true,              // true = ainda são os pedidos de exemplo
     orders: [],              // os cards da rota atual
+    naRua: false,            // NOVO: true = você já saiu com as entregas (aparece "Terminar rota"; some "Sair com entregas")
     ignored: 0,              // mensagens que o parser não entendeu
     // O turno (entregas do dia). null = fechado.
     // { id, abertoEm, adiantamento, rotas: [ { id, servicoId, servicoNome, fimEm, entregas: [...] } ] }
@@ -525,8 +526,14 @@
     var hint = $('hintfim'), btn = $('terminar');
     var podeTerminar = ui.pronto && !!S.turno && !S.demo && n > 0;
     btn.disabled = !podeTerminar;
-    // NOVO: "Sair com entregas" só vale com pedido ainda por entregar (os já entregues não entram na conferência).
-    $('sair').disabled = !(ui.pronto && !S.demo && S.orders.some(function (o) { return !o.feito; }));
+    // NOVO: os botões alternam. Antes de sair: só "Sair com entregas". Depois do OK da conferência
+    // (ou se já tem entrega marcada): só "Terminar rota". Terminar a rota devolve o "Sair com entregas".
+    if (!n) S.naRua = false;
+    var naRua = S.naRua || feitos > 0;
+    $('saiEntregas').hidden = naRua;
+    btn.hidden = !naRua;
+    // "Sair com entregas" só vale com pedido ainda por entregar (os já entregues não entram na conferência).
+    $('saiEntregas').disabled = !(ui.pronto && !S.demo && S.orders.some(function (o) { return !o.feito; }));
     if (S.demo && n) { hint.hidden = false; hint.textContent = 'Isto é um exemplo. Cole suas mensagens pra começar.'; }
     else if (!S.turno && n) { hint.hidden = false; hint.textContent = 'Abra as entregas no cartão do dia pra poder terminar a rota.'; }
     else hint.hidden = true;
@@ -770,11 +777,14 @@
 
   function fecharConferencia() { $('confFundo').hidden = true; }
 
+  // NOVO: você saiu com as entregas. O botão "Sair com entregas" some e aparece o "Terminar rota".
+  function marcarNaRua() { S.naRua = true; updateSummary(); queueSave(); }
+
   function sairComEntregas() {
     if (S.demo || !S.orders.some(function (o) { return !o.feito; })) return;
     var linhas = linhasDaConferencia();
     // Nada para conferir: não incomoda com pop-up, só confirma na tela.
-    if (!linhas.length) { setStatus('Nada para conferir (sem maquininha, refri ou talher). Boa entrega!', 'ok'); return; }
+    if (!linhas.length) { setStatus('Nada para conferir (sem maquininha, refri ou talher). Boa entrega!', 'ok'); marcarNaRua(); return; }
     $('confLista').innerHTML = linhas.map(function (l) { return '<li>' + l + '</li>'; }).join('');
     $('confFundo').hidden = false;
     $('confOk').focus();
@@ -829,6 +839,7 @@
     var deLote = S.orders.every(function (o) { return o.feito; }) ? S.orders.filter(function (o) { return o.loteId; }).pop() : null;
     if (deLote) { S.sync.push({ l: deLote.loteId, vo: true, t: S.orders.length }); enviarStatus(); }
     S.orders = []; S.texto = ''; S.ignored = 0; ta.value = '';
+    S.naRua = false;   // NOVO: a próxima rota volta a mostrar "Sair com entregas"
     clearFim();
     renderAll();
     setStatus('Rota salva: ' + plural(lista.length, 'entrega', 'entregas') + '.', 'ok');
@@ -1107,6 +1118,7 @@
       if (o.trocoTxt === undefined) o.trocoTxt = fmtNum(o.pay.trocoPara);
     });
     S.ignored = saved.ignored || 0;
+    S.naRua = !!saved.naRua;
     S.turno = saved.turno || null;
     // NOVO: o que veio das empresas (dados salvos por versões antigas não têm esses campos).
     S.fila = Array.isArray(saved.fila) ? saved.fila : [];
@@ -1442,8 +1454,8 @@
   $('terminar').addEventListener('click', terminarRota);
 
   // NOVO: Sair com entregas — OK fecha o pop-up e libera a saída; Voltar, toque fora ou Esc só fecham.
-  $('sair').addEventListener('click', sairComEntregas);
-  $('confOk').addEventListener('click', function () { fecharConferencia(); setStatus('Conferido. Boa entrega!', 'ok'); });
+  $('saiEntregas').addEventListener('click', sairComEntregas);
+  $('confOk').addEventListener('click', function () { fecharConferencia(); setStatus('Conferido. Boa entrega!', 'ok'); marcarNaRua(); });
   $('confVoltar').addEventListener('click', fecharConferencia);
   $('confFundo').addEventListener('click', function (e) { if (e.target === $('confFundo')) fecharConferencia(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('confFundo').hidden) fecharConferencia(); });
