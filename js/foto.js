@@ -224,6 +224,130 @@
     return n;
   }
 
+  // Tira o preço do fim de uma linha de item ("1 Coca-Cola 2L ..... 12,00" -> "1 Coca-Cola 2L").
+  // Devolve '' se a linha não é um item. (A comida o parser.js ignora sozinho; só bebida vira "refri".)
+  function limparItem(l) {
+    if (!/^\d{1,2}\s*(X\b|UN\b|\s)/i.test(l)) return '';
+    var item = l.replace(/\(\s*R?\$?\s*\d{1,4}[.,]\d{2}\s*\)/g, ' ')
+                .split(',')[0]
+                .replace(/(\w)-\s+(\w)/g, '$1-$2')
+                .replace(/(\s*(R\$\s*)?-?\d{1,4}[.,]\d{0,2})+\s*$/, '')
+                .replace(/\s*R\$\s*$/, '').trim();
+    var pal = item.split(' ');
+    while (pal.length > 2 && pal[pal.length - 1].length <= 2 && !/^\d+(L|ML)$/i.test(pal[pal.length - 1])) pal.pop();
+    item = pal.join(' ');
+    return /[A-Za-zÀ-ú]{3,}/.test(item) ? item : '';
+  }
+
+  // O último valor em dinheiro de uma linha ("= TOTAL A PAGAR: 33,90" -> "33,90").
+  function ultimoValor(l) {
+    var todos = l.match(/\d{1,4}(?:\.\d{3})*,\d{2}/g);
+    return todos ? todos[todos.length - 1] : '';
+  }
+
+  var TEL_NA_LINHA = /\(?\d{2}\)?\s*9?\s?\d{4}-?\s?\d{4}/;
+
+  // ---------- CUPOM DO "PROGRAMA CONSUMER" (Menudino) ----------
+  // Jeito do cupom (de cima para baixo):
+  //   ... *** NAO E DOCUMENTO FISCAL ***
+  //   NOME DO CLIENTE                       <- sem rótulo
+  //   / (32) 9824-9779                      <- telefone
+  //   (Entregar no endereço)
+  //   Rua Tal, 336                          <- a rua pode quebrar em 2 linhas (até no meio da palavra)
+  //   Bairro, Cidade                        <- última linha do endereço
+  //   Entregador: ... / ABERTO EM ... / (Pedido N.: 5691)
+  //   ITEM (V.Unit) ... itens ... TOTAL / + ENTREGA / = TOTAL A PAGAR: 140,43
+  //   TOTAL PAGO
+  //   CARTAO DE CREDITO VISA   140,43       <- (ou "PIX MANUAL <chave>   33,90")
+  // Devolve o texto no formato do parser.js, ou '' se não parece esse cupom (aí vale a leitura genérica).
+  function limparConsumer(linhas, largura) {
+    var U = linhas.map(function (l) { return semAcento(l).toUpperCase(); });
+    var iEnt = -1, i;
+    for (i = 0; i < U.length; i++) if (/^\(.{0,16}\bNO\s+END\w{2,}\)?$/.test(U[i]) || /ENTREGAR NO ENDERE/.test(U[i])) { iEnt = i; break; }
+    if (iEnt < 0) return '';                                   // não é esse cupom
+
+    // ---- Nome e telefone: as linhas de cima do "(Entregar no endereço)", depois de "NAO E DOCUMENTO FISCAL" ----
+    var ini = 0;
+    for (i = 0; i < iEnt; i++) if (/DOCUMENTO\s+FISCAL/.test(U[i])) ini = i + 1;
+    var nome = '', tel = '';
+    for (i = ini; i < iEnt; i++) {
+      if (!linhas[i]) continue;
+      var mt = linhas[i].match(TEL_NA_LINHA);
+      if (mt) { if (!tel) tel = mt[0]; continue; }
+      if (!nome && !/PEDIDO|IMPRESSO|ENDERECO|CONSUMER/.test(U[i])) nome = pareceNome(linhas[i]) || linhas[i];
+    }
+
+    // ---- Endereço: linhas coladas até a linha em branco / "Entregador" / "ABERTO" ----
+    var bloco = [];
+    for (i = iEnt + 1; i < linhas.length; i++) {
+      if (!linhas[i] || /^(ENTREGADOR|ABERTO|FECHADO|\(?PEDIDO)/.test(U[i])) break;
+      bloco.push(i);
+    }
+    if (!bloco.length) return '';
+    var bairro = '', rua = '';
+    // A última linha do bloco é "Bairro, Cidade" (tem vírgula) quando existe mais de uma linha.
+    var ult = bloco[bloco.length - 1];
+    if (bloco.length >= 2 && /^[^,]{2,40},\s*[^\d\s]/.test(linhas[ult])) {
+      bairro = linhas[ult].split(',')[0].trim();
+      bloco.pop();
+    } else if (bloco.length >= 2 && !/,/.test(linhas[ult]) && linhas[ult].length <= 25 && !/\d/.test(linhas[ult])) {
+      bairro = linhas[ult].trim();                              // só o bairro, sem cidade
+      bloco.pop();
+    }
+    var tam = 0;
+    bloco.forEach(function (k) { rua = juntar(rua, linhas[k], 42, tam); tam = linhas[k].length; });
+    // "Av Fulano, 169 Apt 201" -> rua "Av Fulano, 169" + complemento "Apt 201" ("..., 120 201" -> "201").
+    var compl = '';
+    var mc = rua.match(/^(.*?,\s*\d+[A-Za-z]?)\s+(?:-\s*)?(.+)$/);
+    if (mc) { rua = mc[1]; compl = /^\d+$/.test(mc[2]) ? 'Compl. ' + mc[2] : mc[2]; }
+    rua = arrumarEndereco(rua);
+
+    // ---- Itens (só ajuda a achar refri) ----
+    var itens = [];
+    for (i = iEnt; i < linhas.length; i++) {
+      if (/^TOTAL\b/.test(U[i])) break;
+      var it = limparItem(linhas[i]);
+      if (it && (typeof isDrinkLine === 'function' ? isDrinkLine(it) : /COCA|GUARANA|FANTA|SPRITE|PEPSI|SUCO|AGUA|REFRI|CERVEJA|\d\s*(L|ML)\b/i.test(semAcento(it)))) itens.push(it);
+    }
+
+    // ---- Pagamento: "TOTAL A PAGAR" e o bloco "TOTAL PAGO" ----
+    var totalPagar = '', iPago = -1, pgCaneta = false;
+    for (i = iEnt; i < linhas.length; i++) {
+      if (/TOTAL A PAGAR/.test(U[i])) totalPagar = ultimoValor(linhas[i]) || totalPagar;
+      if (/^TOTAL PAGO/.test(U[i]) && iPago < 0) iPago = i;
+      if (/^P[GQ]\.?$/.test(U[i]) || /\bPG\b/.test(U[i])) pgCaneta = true;      // "PG" escrito à caneta = pago
+    }
+    var forma = '', pago = 0;
+    if (iPago >= 0) {
+      for (i = iPago + 1; i < linhas.length && !/^(ATENDENTE|OBRIGAD)/.test(U[i]); i++) {
+        if (!linhas[i]) continue;
+        var vlr = ultimoValor(linhas[i]);
+        if (/PIX/.test(U[i])) { forma = 'pix'; break; }
+        if (/CARTAO|CREDITO|DEBITO|MAQUINA/.test(U[i]) && !forma) { forma = 'cartao'; pago = vlr; }
+        else if (/DINHEIRO|ESPECIE/.test(U[i]) && !forma) { forma = 'dinheiro'; pago = vlr; }
+      }
+    }
+    var pag = '';
+    if (forma === 'pix' || pgCaneta) pag = 'Pago';              // Pix manual vai para a chave do restaurante; "PG" = já pago
+    else if (forma === 'cartao') pag = 'Cartão R$ ' + (totalPagar || pago);
+    else if (forma === 'dinheiro') {
+      var nTotal = parseFloat((totalPagar || '0').replace(/\./g, '').replace(',', '.'));
+      var nPago = parseFloat((pago || '0').replace(/\./g, '').replace(',', '.'));
+      pag = 'Dinheiro R$ ' + (totalPagar || pago) + (nPago > nTotal && nTotal > 0 ? ' troco para ' + pago : '');
+    } else if (totalPagar) pag = 'R$ ' + totalPagar;
+
+    // ---- Monta no jeito do parser.js ----
+    var saida = [];
+    if (nome) saida.push(nome);
+    if (rua) saida.push(rua + (bairro && rua.indexOf(' - ') < 0 ? ' - ' + bairro : ''));
+    if (tel) saida.push(tel);
+    saida = saida.concat(itens);
+    if (pag) saida.push(pag);
+    if (compl) saida.push('Obs: ' + compl);
+    limparCupom.nota = (nome ? 2 : 0) + (rua ? 2 : 0) + (bairro ? 1 : 0) + (pag ? 1 : 0);
+    return saida.join('\n');
+  }
+
   function limparCupom(texto) {
     var d = { tel: '', nome: '', end: '', bairro: '', compl: '', ref: '', obs: '', forma: '', total: '', cobrar: '', troco: '', prazo: '' };
     var pagoOnline = false, itens = [], soltas = [], candidato = '';
@@ -238,6 +362,11 @@
                   .replace(/^[^A-Za-zÀ-ú0-9(]+/, '');
     });
     var largura = Math.max.apply(null, linhas.map(function (l) { return l.length; }).concat([20]));
+
+    // NOVO: cupom do "Programa Consumer" / Menudino (restaurantes que imprimem em papel).
+    // Se der para ler pelo jeito dele, usa; senão segue para a leitura genérica logo abaixo.
+    var pronto = limparConsumer(linhas, largura);
+    if (pronto) return pronto;
 
     function guardar(campo, valor) {
       valor = valor.replace(/[\s.=:;,\-–—]+$/, '').trim();
@@ -320,14 +449,8 @@
 
       // Item ("1 Coca-Cola 2L ..... 12,00"): tira o preço do fim. A comida o parser ignora sozinho.
       if (/^\d{1,2}\s*(X\b|UN\b|\s)/i.test(l)) {
-        var item = l.split(',')[0]
-                    .replace(/(\w)-\s+(\w)/g, '$1-$2')
-                    .replace(/(\s*(R\$\s*)?-?\d{1,4}[.,]\d{0,2})+\s*$/, '')
-                    .replace(/\s*R\$\s*$/, '').trim();
-        var pal = item.split(' ');
-        while (pal.length > 2 && pal[pal.length - 1].length <= 2 && !/^\d+(L|ML)$/i.test(pal[pal.length - 1])) pal.pop();
-        item = pal.join(' ');
-        if (/[A-Za-zÀ-ú]{3,}/.test(item)) itens.push(item);
+        var item = limparItem(l);
+        if (item) itens.push(item);
         return;
       }
       if (RUA.test(L) && !d.end) { d.end = l; aberto = 'end'; return; }
