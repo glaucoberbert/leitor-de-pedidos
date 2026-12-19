@@ -204,7 +204,10 @@
   function juntar(a, b, largura, tamAnterior) {
     if (!a) return b;
     var cheia = tamAnterior >= largura - 2;     // a ÚLTIMA linha lida encheu a largura do cupom?
-    return (cheia && /^[a-zà-ú]/.test(b)) ? a + b : a + ' ' + b;
+    if (cheia && /^[a-zà-ú]/.test(b)) return a + b;                // palavra cortada no meio
+    // NOVO: número cortado no meio ("..., 5" no fim da linha cheia e "01" embaixo = 501), não "5, apto 01".
+    if (cheia && /\d$/.test(a) && /^\d/.test(b)) return a + b;
+    return a + ' ' + b;
   }
 
   // "R. Argelia, numero 8" -> "R. Argelia, 8"; "Santo Antonio. 653" -> "Santo Antonio, 653"
@@ -307,7 +310,10 @@
     var iNome = -1;
     if (iTel >= 0) { cand.forEach(function (k) { if (k < iTel) iNome = k; }); }
     else if (cand.length) iNome = cand[0];
-    if (iNome >= 0) { nome = limparNome(linhas[iNome]); if (nome.replace(/[^A-Za-zÀ-ú]/g, '').length < 3) nome = ''; }
+    if (iNome >= 0 && iNome - 1 >= ini && linhas[iNome - 1] && linhas[iNome - 1].length >= 40 && !CABECALHO.test(U[iNome - 1]) && iNome - 1 !== iTel) {
+      nome = limparNome(juntar(linhas[iNome - 1], linhas[iNome], 42, linhas[iNome - 1].length));   // nome em 2 linhas
+    } else if (iNome >= 0) nome = limparNome(linhas[iNome]);
+    if (iNome >= 0 && nome.replace(/[^A-Za-zÀ-ú]/g, '').length < 3) nome = '';
 
     // ---- Endereço: linhas coladas até a linha em branco / "Entregador" / "ABERTO" ----
     var bloco = [];
@@ -441,8 +447,9 @@
     }
 
     var tamAnterior = 0;   // tamanho da linha anterior (para saber se o texto quebrou no meio da palavra)
+    var nLinha = -1, linhaCand = -2, tamCand = 0;   // NOVO: onde estava a última linha com cara de nome (nome em 2 linhas)
     linhas.forEach(function (l) {
-      var tam = tamAnterior; tamAnterior = l.length;
+      var tam = tamAnterior; tamAnterior = l.length; nLinha++;
       if (!l) { aberto = null; return; }                                  // linha em branco fecha o campo
       var L = semAcento(l).toUpperCase();
       if (/^[-=*.~•:\s]{2,}$/.test(l) || /^-+$/.test(l)) { aberto = null; return; }   // tracinhos
@@ -461,7 +468,7 @@
         esperando = null; aberto = null;
         if (valor.trim()) guardar(campo, valor);
         else esperando = campo;                                           // valor na linha de baixo
-        if (ROTULOS[i].livre) aberto = campo;
+        if (ROTULOS[i].livre || (campo === 'nome' && l.length >= largura - 2)) aberto = campo;   // nome que encheu a linha continua embaixo
         return;
       }
 
@@ -481,7 +488,11 @@
 
       // Guarda a última linha com cara de nome (mesmo que tenha sujeira depois, ex.: "Adrieli Ventura 1+ Taxa").
       var pn = ZERO800.test(L) ? '' : pareceNome(l);
-      if (pn) candidato = pn;
+      if (pn) {
+        // Nome quebrado em duas linhas: a de cima encheu a largura e esta vem logo em seguida.
+        if (candidato && linhaCand === nLinha - 1 && tamCand >= largura - 2) pn = juntar(candidato, pn, largura, tamCand);
+        candidato = pn; linhaCand = nLinha; tamCand = l.length;
+      }
 
       if (LIXO.test(L)) {
         // iFood: o nome do cliente é a linha logo ANTES do "0800 ... ID:".
@@ -491,6 +502,7 @@
       }
 
       // Continuação de endereço / complemento / referência quebrados em várias linhas.
+      if (aberto === 'nome' && !pareceNome(l)) aberto = null;            // só continua o nome se a linha de baixo parece nome
       if (aberto) { d[aberto] = juntar(d[aberto], l, largura, tam); return; }
 
       // Item ("1 Coca-Cola 2L ..... 12,00"): tira o preço do fim. A comida o parser ignora sozinho.
