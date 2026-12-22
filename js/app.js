@@ -1872,9 +1872,25 @@
       : conta.chamar('PUT', '/lotes/' + it.l + '/pedidos/' + it.n + '/entregue', corpo, conta.token());
     chamada.then(function (r) {
       lt.enviando = false;
-      // 200 = avisou. Erro 4xx (menos 401/408/429) = o servidor não vai aceitar nunca (ex.: lote sumiu): descarta para não travar a fila.
-      var descarta = r.status === 200 || (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429);
-      if (!descarta) return;   // sem sinal ou servidor com problema: fica na fila e tenta no próximo ciclo
+      // Qualquer 2xx = o servidor aceitou. ATENÇÃO: a rota /voltando responde 204 (sem corpo), não 200; antes só o 200 contava,
+      // então o aviso "voltando" ficava para sempre no começo da fila (reenviado a cada 8 s) e TRAVAVA todos os avisos de entrega atrás dele.
+      // Erro 4xx (menos 401/408/429) = o servidor não vai aceitar nunca (ex.: lote sumiu): descarta para não travar a fila.
+      var descarta = (r.status >= 200 && r.status < 300) || (r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429);
+      if (!descarta) {
+        // NOVO: sem sinal ou servidor com problema: fica na fila e tenta no próximo ciclo, mas AGORA com sinal na tela
+        // (antes falhava calado, e a empresa ficava sem aviso sem você saber).
+        lt.falhas = (lt.falhas || 0) + 1;
+        it.tent = (it.tent || 0) + 1;
+        if (lt.falhas === 3) setStatus('Não consegui avisar a empresa ainda (' + plural(S.sync.length, 'aviso pendente', 'avisos pendentes') + '). Tento de novo sozinho.', 'warn');
+        // NOVO: um aviso que falha sempre não pode travar os outros: depois de 5 tentativas vai para o fim da fila.
+        if (it.tent >= 5 && S.sync.length > 1) {
+          it.tent = 0;
+          var j = S.sync.indexOf(it);
+          if (j >= 0) { S.sync.splice(j, 1); S.sync.push(it); queueSave(); }
+        }
+        return;
+      }
+      lt.falhas = 0;
       var k = S.sync.indexOf(it);
       if (k >= 0) S.sync.splice(k, 1);
       queueSave();

@@ -62,6 +62,16 @@ var conta = (function () {
     else { if (s) apagar(); sessao = null; }
   }
 
+  // NOVO: o login venceu (o servidor respondeu 401 a um pedido com crachá).
+  // Antes disso nada acontecia: o app continuava aberto, mas os avisos de entrega para a empresa
+  // paravam sem nenhum sinal. Agora o login é apagado e a tela de entrar aparece com o motivo.
+  // Os avisos que estavam na fila continuam guardados e saem sozinhos depois do novo login.
+  function sessaoVenceu(tokenUsado) {
+    if (!sessao || sessao.token !== tokenUsado) return;   // já entrou de novo com outro crachá: ignora resposta velha
+    apagar();
+    try { window.dispatchEvent(new Event('motogiro:sessao-vencida')); } catch (e) { /* ok */ }
+  }
+
   // Faz UMA chamada ao servidor. Sempre devolve { status, dados }, nunca dá erro:
   //   status 0 = sem conexão / demorou demais.
   // "token" é opcional: se vier, vai no cabeçalho Authorization (é o crachá).
@@ -79,6 +89,8 @@ var conta = (function () {
       signal: ctl.signal
     }).then(function (resp) {
       clearTimeout(timer);
+      // NOVO: o servidor recusou o crachá (login vencido, conta mudada...)? Avisa o app, em vez de falhar calado.
+      if (resp.status === 401 && token) sessaoVenceu(token);
       return resp.text().then(function (txt) {
         var dados = null;
         try { dados = txt ? JSON.parse(txt) : null; } catch (e) {}
@@ -102,13 +114,36 @@ var conta = (function () {
       return chamar('GET', '/eu', undefined, token).then(function (eu) {
         var d = eu.status === 200 && eu.dados ? eu.dados : {};
         // NOVO: guarda também o TIPO da conta ("empresa" ou "motoboy"), que decide qual tela abre.
-        guardar({ token: token, expira_ms: ms, email: d.email || email, nome: d.nome || '', tipo: d.tipo || '' }, lembrar);
+        guardar({ token: token, expira_ms: ms, email: d.email || email, nome: d.nome || '', tipo: d.tipo || '', longa: !!lembrar }, lembrar);
         return r;
       });
     });
   }
 
+  // NOVO: RENOVA o login de "lembrar de mim" (30 dias) enquanto você usa o app. Antes ele vencia no dia 30
+  // sem aviso e sem renovação, e foi isso que derrubou o login e os avisos de entrega de uma vez.
+  // Só renova login AINDA válido (login vencido precisa da senha). Login normal (12 h) não é estendido.
+  var DIA_MS = 24 * 3600 * 1000;
+  function renovar() {
+    if (!sessao || !sessao.token) return Promise.resolve(false);
+    var resta = sessao.expira_ms - Date.now();
+    var longa = sessao.longa === true || (sessao.longa === undefined && resta > 13 * 3600 * 1000);   // logins antigos: adivinha pela validade
+    if (!longa || resta <= 0 || resta > 20 * DIA_MS) return Promise.resolve(false);   // só depois de gastar uns 10 dos 30 dias
+    var antigo = sessao.token;
+    return chamar('POST', '/auth/renovar', {}, antigo).then(function (r) {
+      if (r.status !== 200 || !r.dados || !sessao || sessao.token !== antigo) return false;   // servidor antigo (404) ou erro: tenta de novo mais tarde
+      var ms = Date.parse(r.dados.expira_em);
+      if (isNaN(ms)) return false;
+      var emLocal = !!ler('localStorage');   // mantém o login na mesma gaveta em que estava
+      guardar({ token: r.dados.access_token, expira_ms: ms, email: sessao.email, nome: sessao.nome, tipo: sessao.tipo, longa: true }, emLocal);
+      return true;
+    });
+  }
+
   carregar();   // roda uma vez, ao carregar a página
+  setTimeout(renovar, 4000);                              // logo depois de abrir
+  setInterval(renovar, 3 * 3600 * 1000);                  // e de 3 em 3 horas com o app aberto
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) renovar(); });
 
   // O que as outras partes do app podem usar:
   return {
@@ -135,6 +170,14 @@ var conta = (function () {
   var barra = document.getElementById('areaConta');  // faixa pequena dentro do app: nome + "Sair da conta"
   var painelEmpresa = document.getElementById('empresaApp');  // NOVO: tela da conta de empresa (criada pelo js/empresa.js)
   if (!main) return;                                  // página sem app: não faz nada
+
+  // NOVO: o login venceu enquanto o app estava aberto: volta para a tela de entrar, explicando o motivo.
+  window.addEventListener('motogiro:sessao-vencida', function () {
+    pend = null; emailReset = ''; tela = 'entrar';
+    avisoInicial = { texto: 'Seu login venceu. Entre de novo para continuar. Avisos de entrega que ficaram esperando saem sozinhos depois do login.', tipo: 'warn' };
+    window.scrollTo(0, 0);
+    desenhar(true);
+  });
 
   // A "porta": tela cheia de login. É criada aqui, por isso o index.html não precisa mudar.
   var porta = document.createElement('section');
