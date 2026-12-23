@@ -278,6 +278,15 @@
         <div class="temas" id="temas" role="radiogroup" aria-labelledby="apT"></div>
         <p class="hint">Automático segue o modo claro/escuro do seu celular.</p>
       </section>
+      <!-- NOVO: como o app lê a foto do cupom. O js/foto.js liga os botões e guarda a escolha. -->
+      <section class="perfil-bloco" aria-labelledby="leitT">
+        <h3 id="leitT" class="bloco-t">Leitura da foto do cupom</h3>
+        <div class="temas" id="modosLeitura" role="radiogroup" aria-labelledby="leitT">
+          <button type="button" class="tema-op" role="radio" aria-checked="false" data-modo="ia">IA primeiro</button>
+          <button type="button" class="tema-op" role="radio" aria-checked="false" data-modo="normal">Normal primeiro</button>
+        </div>
+        <p class="hint">IA primeiro: a foto é enviada à IA (Gemini, do Google) e, se ela não responder, o celular lê sozinho. Normal primeiro: o celular lê e a IA fica no botão "Ler com IA".</p>
+      </section>
     </section>
 
     <!-- BARRA INFERIOR: as 4 telas principais -->
@@ -336,9 +345,9 @@
   <script src="js/storage.js?v=8"></script>
   <script src="js/icones.js?v=8"></script>
   <script src="js/empresa.js?v=18"></script>
-  <script src="js/auth.js?v=9"></script>
+  <script src="js/auth.js?v=10"></script>
   <script src="js/menu.js?v=8"></script>
-  <script src="js/app.js?v=17"></script>
-  <script src="js/foto.js?v=6"></script>
+  <script src="js/app.js?v=19"></script>
+  <script src="js/foto.js?v=7"></script>
 </body>
 </html>

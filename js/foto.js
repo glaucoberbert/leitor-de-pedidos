@@ -30,6 +30,32 @@
   };
 
 
+  /* ---------- 0. MODO DE LEITURA E "ACORDAR" O SERVIDOR ----------
+     Modo "ia" (padrão): a foto vai direto para a IA; se a IA falhar (sem internet, limite do dia, erro),
+     o celular lê sozinho (leitura normal). Modo "normal": lê no celular e a IA fica no botão "Ler com IA".
+     Fica guardado no aparelho (localStorage), com try/catch porque o navegador pode negar o acesso. */
+  var CHAVE_MODO = 'motogiro:leitura';
+  function modoLeitura() {
+    try { return localStorage.getItem(CHAVE_MODO) === 'normal' ? 'normal' : 'ia'; } catch (e) { return 'ia'; }
+  }
+  function guardarModo(m) {
+    try { localStorage.setItem(CHAVE_MODO, m === 'normal' ? 'normal' : 'ia'); } catch (e) {}
+  }
+
+  // O servidor grátis do Render dorme depois de 15 min sem uso e leva ~1 min para acordar.
+  // Chamar a rota leve /saude logo ao abrir o app (e ao tocar em Foto, Galeria ou Sair com entregas)
+  // faz ele acordar enquanto você ainda está na câmera, e não na hora de ler ou de avisar a empresa.
+  // No máximo uma vez a cada 4 minutos, e só quando o app está na tela.
+  var ultimoPing = 0;
+  function acordar() {
+    if (document.hidden || !(window.conta && conta.chamar)) return;
+    var agora = Date.now();
+    if (agora - ultimoPing < 4 * 60 * 1000) return;
+    ultimoPing = agora;
+    try { conta.chamar('GET', '/saude'); } catch (e) {}
+  }
+
+
   /* ---------- 1. A CAIXINHA DE STATUS DA FOTO ---------- */
 
   // Mostra a caixinha embaixo do botão. "ia" = mostrar o botão "Ler com IA".
@@ -555,27 +581,39 @@
 
   /* ---------- 5. LER COM IA (servidor + Gemini) ---------- */
 
-  function lerComIA() {
-    if (estado.ocupado || !estado.ultima) return;
+  // Manda a foto para o servidor (Gemini) e monta os cards. Devolve uma promessa com:
+  //   { ok: true, n }                         = deu certo, n pedidos criados
+  //   { ok: false, msg, motivo, vazio? }      = não deu (msg = frase para a tela; motivo = curto, para o aviso da reserva)
+  function pedirIA(foto) {
     var token = window.conta && conta.token();
-    if (!token) { caixa('Entre na sua conta para usar a leitura com IA.', 'warn', true); return; }
-    estado.ocupado = true;
-    caixa('Lendo com IA… (pode levar uns segundos)', 'info', true);
-    var foto = estado.ultima;
-    conta.chamar('POST', '/ler-foto', { imagem_base64: foto.jpeg, tipo: 'image/jpeg' }, token).then(function (r) {
-      estado.ocupado = false;
+    if (!token) return Promise.resolve({ ok: false, msg: 'Entre na sua conta para usar a leitura com IA.', motivo: 'sem login', semLogin: true });
+    return conta.chamar('POST', '/ler-foto', { imagem_base64: foto.jpeg, tipo: 'image/jpeg' }, token).then(function (r) {
       if (r.status === 200 && r.dados) {
         var texto = (r.dados.texto || '').trim();
-        if (!texto) { caixa('A IA não achou um pedido nessa foto. Tente outra foto, mais de perto.', 'warn', false); return; }
+        if (!texto) return { ok: false, vazio: true, msg: 'A IA não achou um pedido nessa foto. Tente outra foto, mais de perto.', motivo: 'não achou pedido' };
         // A IA separa vários pedidos da mesma foto com uma linha "---".
         var blocos = texto.split(/\n\s*-{3,}\s*\n?/);
         var n = window.appFoto.adicionar(blocos, foto.id);
-        caixa(n > 0 ? 'Lido com IA: ' + (n === 1 ? '1 pedido.' : n + ' pedidos.') + ' Confira os cards.' : 'A IA leu, mas não consegui montar o pedido. Use o + para inserir à mão.', n > 0 ? 'ok' : 'warn', false);
-        return;
+        if (n > 0) return { ok: true, n: n };
+        return { ok: false, vazio: true, msg: 'A IA leu, mas não consegui montar o pedido. Use o + para inserir à mão.', motivo: 'não montou o pedido' };
       }
       var msg = (r.dados && typeof r.dados.detail === 'string') ? r.dados.detail
               : r.status === 0 ? 'Sem internet agora. Tente de novo.' : 'A IA não respondeu. Tente de novo.';
-      caixa(msg, 'warn', true);
+      var motivo = r.status === 0 ? 'sem internet ou demorou' : r.status === 429 ? 'limite de hoje' : r.status === 401 ? 'login vencido' : 'erro do servidor';
+      return { ok: false, msg: msg, motivo: motivo };
+    });
+  }
+
+  // Botão "Ler com IA" (leitura sob pedido, depois da leitura normal).
+  function lerComIA() {
+    if (estado.ocupado || !estado.ultima) return;
+    if (!(window.conta && conta.token())) { caixa('Entre na sua conta para usar a leitura com IA.', 'warn', true); return; }
+    estado.ocupado = true;
+    caixa('Lendo com IA… (pode levar uns segundos)', 'info', true);
+    pedirIA(estado.ultima).then(function (r) {
+      estado.ocupado = false;
+      if (r.ok) { caixa('Lido com IA: ' + (r.n === 1 ? '1 pedido.' : r.n + ' pedidos.') + ' Confira os cards.', 'ok', false); return; }
+      caixa(r.msg, 'warn', !r.vazio);
     });
   }
 
@@ -590,36 +628,41 @@
     caixa('Abrindo a foto…', 'info', false);
 
     var foto = null;
+    var avisoIA = '';   // se a IA falhar no modo "IA primeiro": o motivo (para avisar na caixinha)
     abrirImagem(arquivo).then(function (r) {
       foto = r;
       // Versão pequena (JPEG) guardada para o "Ler com IA"; versão cinza maior para a leitura normal.
       var jpeg = desenhar(r.img, 1280, false).toDataURL('image/jpeg', 0.75).split(',')[1];
       estado.ultima = { id: id, jpeg: jpeg };
-      return lerNormal(desenhar(r.img, 1800, true));
-    }).then(function (texto) {
-      var limpo = limparCupom(texto), nota = limparCupom.nota;
-      // Leu mal (sem nome ou sem endereço)? Tenta de novo com o "limiar" (tira sombra) e fica com a melhor.
-      if (nota >= 6 || (nota >= 4 && !/PROGRAMA|CONSUMER/i.test(texto))) return limpo;   // cupom Consumer só dispensa a 2ª tentativa com nota 6+
-      caixa('Tentando ler de novo, com mais contraste…', 'info', false);
-      return lerNormal(desenhar(foto.img, 1800, 'limiar')).then(function (texto2) {
-        var limpo2 = limparCupom(texto2), nota2 = limparCupom.nota;
-        var melhor = nota2 > nota ? limpo2 : limpo, notaM = Math.max(nota, nota2);
-        if (notaM >= 4) return melhor;
-        // Ainda ilegível: a foto pode ter saído DE LADO. Tenta girada 90° e fica com a melhor.
-        caixa('Tentando ler de novo, com a foto girada…', 'info', false);
-        return lerNormal(desenhar(foto.img, 1800, 'limiar', true)).then(function (texto3) {
-          var limpo3 = limparCupom(texto3);
-          return limparCupom.nota > notaM ? limpo3 : melhor;
+      // IA PRIMEIRO: manda a foto para a IA e só lê no celular se a IA não conseguir.
+      if (modoLeitura() === 'ia' && navigator.onLine !== false && window.conta && conta.token()) {
+        caixa('Lendo com IA… (pode levar uns segundos)', 'info', false);
+        // Servidor dormindo demora ~1 min: avisa para você não achar que travou.
+        var espera = setTimeout(function () {
+          if (estado.ocupado && estado.contador === id) caixa('Ainda lendo com IA… o servidor pode estar acordando (até 1 minuto).', 'info', false);
+        }, 12000);
+        return pedirIA(estado.ultima).then(function (ia) {
+          clearTimeout(espera);
+          if (ia.ok) return { ia: ia };
+          avisoIA = ia.motivo;
+          caixa('IA indisponível (' + ia.motivo + '). Lendo pelo celular…', 'info', false);
+          return lerNormal(desenhar(r.img, 1800, true)).then(function (t) { return depoisDaLeituraNormal(r, t); });
         });
-      });
+      }
+      return lerNormal(desenhar(r.img, 1800, true)).then(function (t) { return depoisDaLeituraNormal(r, t); });
     }).then(function (limpo) {
       estado.ocupado = false;
       if (foto) URL.revokeObjectURL(foto.url);
+      if (limpo && limpo.ia) {   // a IA leu e os cards já foram criados
+        caixa('Lido com IA: ' + (limpo.ia.n === 1 ? '1 pedido.' : limpo.ia.n + ' pedidos.') + ' Confira os cards.', 'ok', false);
+        return;
+      }
       var n = limpo.trim() ? window.appFoto.adicionar([limpo], id) : 0;
       if (n < 0) { caixa('O app ainda está carregando. Tente de novo em instantes.', 'warn', false); return; }
+      var pre = avisoIA ? 'IA indisponível (' + avisoIA + '). ' : '';
       caixa(n > 0
-        ? 'Cupom lido: ' + (n === 1 ? '1 pedido.' : n + ' pedidos.') + ' Ficou errado? Toque em Ler com IA.'
-        : 'Não consegui ler o pedido. Toque em Ler com IA.', n > 0 ? 'ok' : 'warn', true);
+        ? pre + 'Cupom lido pelo celular: ' + (n === 1 ? '1 pedido.' : n + ' pedidos.') + ' Confira os cards.' + (avisoIA ? '' : ' Ficou errado? Toque em Ler com IA.')
+        : pre + 'Não consegui ler o pedido. Toque em Ler com IA.', n > 0 ? 'ok' : 'warn', true);
     }).catch(function (e) {
       estado.ocupado = false;
       if (!estado.ultima || estado.ultima.id !== id) { caixa('Não consegui abrir essa foto. Tente de novo.', 'warn', false); return; }
@@ -630,13 +673,34 @@
     });
   }
 
+  // A parte "leitura normal" do fluxo (tentativa 1, depois mais contraste, depois a foto girada).
+  // "foto" = { img, url } da foto aberta; "texto" = o que a 1ª leitura devolveu. Devolve o texto já arrumado.
+  // Fica fora da corrente principal para servir tanto ao modo "normal primeiro" quanto à reserva do "IA primeiro".
+  function depoisDaLeituraNormal(foto, texto) {
+    var limpo = limparCupom(texto), nota = limparCupom.nota;
+    // Leu mal (sem nome ou sem endereço)? Tenta de novo com o "limiar" (tira sombra) e fica com a melhor.
+    if (nota >= 6 || (nota >= 4 && !/PROGRAMA|CONSUMER/i.test(texto))) return limpo;   // cupom Consumer só dispensa a 2ª tentativa com nota 6+
+    caixa('Tentando ler de novo, com mais contraste…', 'info', false);
+    return lerNormal(desenhar(foto.img, 1800, 'limiar')).then(function (texto2) {
+      var limpo2 = limparCupom(texto2), nota2 = limparCupom.nota;
+      var melhor = nota2 > nota ? limpo2 : limpo, notaM = Math.max(nota, nota2);
+      if (notaM >= 4) return melhor;
+      // Ainda ilegível: a foto pode ter saído DE LADO. Tenta girada 90° e fica com a melhor.
+      caixa('Tentando ler de novo, com a foto girada…', 'info', false);
+      return lerNormal(desenhar(foto.img, 1800, 'limiar', true)).then(function (texto3) {
+        var limpo3 = limparCupom(texto3);
+        return limparCupom.nota > notaM ? limpo3 : melhor;
+      });
+    });
+  }
+
 
   /* ---------- 7. BOTÕES ---------- */
 
   function ligar() {
     if (!$('fotoBtn')) return;
-    $('fotoBtn').addEventListener('click', function () { $('fotoCam').click(); });     // abre a câmera
-    $('galeriaBtn').addEventListener('click', function () { $('fotoGal').click(); });  // abre a galeria
+    $('fotoBtn').addEventListener('click', function () { acordar(); $('fotoCam').click(); });     // abre a câmera (e acorda o servidor)
+    $('galeriaBtn').addEventListener('click', function () { acordar(); $('fotoGal').click(); });  // abre a galeria
     ['fotoCam', 'fotoGal'].forEach(function (id) {
       $(id).addEventListener('change', function (e) {
         var f = e.target.files && e.target.files[0];
@@ -646,6 +710,26 @@
     });
     $('fotoIA').addEventListener('click', lerComIA);
     $('fotoX').addEventListener('click', function () { caixa(''); });
+
+    // Acordar o servidor: ao abrir o app, ao voltar para ele e ao tocar em "Sair com entregas".
+    acordar();
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) acordar(); });
+    if ($('saiEntregas')) $('saiEntregas').addEventListener('click', acordar);
+
+    // Chave do Perfil: "IA primeiro" ou "Normal primeiro".
+    var opcoes = document.querySelectorAll('#modosLeitura [data-modo]');
+    function marcarModo() {
+      var atual = modoLeitura();
+      Array.prototype.forEach.call(opcoes, function (b) {
+        var on = b.getAttribute('data-modo') === atual;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    }
+    Array.prototype.forEach.call(opcoes, function (b) {
+      b.addEventListener('click', function () { guardarModo(b.getAttribute('data-modo')); marcarModo(); });
+    });
+    marcarModo();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ligar);
